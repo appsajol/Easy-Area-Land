@@ -1,0 +1,6 @@
+{
+  "name": "Easy Area",
+  "description": "Pro land measurement app for GPS/Satellite maps, calibrated Mouza blueprints, geometric plot shapes, unit conversion, and cloud sync.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

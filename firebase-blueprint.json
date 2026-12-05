@@ -1,0 +1,88 @@
+{
+  "entities": {
+    "SavedMeasurement": {
+      "title": "SavedMeasurement",
+      "description": "A saved land measurement session from Map, Image/Mouza, or Plot Shapes mode.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID" },
+        "title": { "type": "string", "description": "User-facing measurement title" },
+        "mode": { "type": "string", "enum": ["MAP", "IMAGE", "SHAPE"], "description": "Workspace mode" },
+        "preferredUnitId": { "type": "string", "description": "Selected display unit ID" },
+        "totalAreaSqMeters": { "type": "number", "description": "Total measured area in square meters" },
+        "totalPerimeterMeters": { "type": "number", "description": "Total measured perimeter in meters" },
+        "calibrationPxPerFoot": { "type": "number", "description": "Pixels per foot calibration for Image mode" },
+        "mapId": { "type": "string", "description": "Referenced Mouza or user map ID" },
+        "cameraLat": { "type": "number", "description": "Saved map camera latitude" },
+        "cameraLng": { "type": "number", "description": "Saved map camera longitude" },
+        "cameraZoom": { "type": "number", "description": "Saved map camera zoom" },
+        "layers": { "type": "array", "description": "List of polygon layers with vertices and metrics" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "title", "mode", "preferredUnitId", "totalAreaSqMeters", "totalPerimeterMeters", "layers", "createdAt", "updatedAt"]
+    },
+    "CustomUnit": {
+      "title": "CustomUnit",
+      "description": "User-defined land area unit relative to 1 square meter.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID" },
+        "name": { "type": "string", "description": "Unit display name" },
+        "symbol": { "type": "string", "description": "Unit short symbol" },
+        "sqMetersFactor": { "type": "number", "description": "Conversion factor in square meters" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "name", "symbol", "sqMetersFactor", "createdAt", "updatedAt"]
+    },
+    "UserMap": {
+      "title": "UserMap",
+      "description": "Uploaded Mouza or blueprint map metadata and compressed image payload.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID" },
+        "name": { "type": "string", "description": "Blueprint display name" },
+        "widthPx": { "type": "integer", "description": "Image width in pixels" },
+        "heightPx": { "type": "integer", "description": "Image height in pixels" },
+        "calibrationPxPerFoot": { "type": "number", "description": "Saved scale calibration in pixels per foot" },
+        "imageBase64": { "type": "string", "description": "Compressed JPEG base64 payload for cloud sync" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "name", "widthPx", "heightPx", "createdAt", "updatedAt"]
+    },
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "User measurement unit, label color, and map style preferences.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Owner Firebase UID" },
+        "preferredUnitId": { "type": "string", "description": "Default area unit ID" },
+        "labelColorName": { "type": "string", "enum": ["WHITE", "BLACK", "RED", "BLUE", "YELLOW"], "description": "Edge label color" },
+        "mapType": { "type": "string", "enum": ["STANDARD", "SATELLITE"], "description": "Default Google Maps layer" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server timestamp on creation" },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server timestamp on update" }
+      },
+      "required": ["userId", "preferredUnitId", "labelColorName", "mapType", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/measurements/{measurementId}": {
+      "schema": { "$ref": "#/entities/SavedMeasurement" },
+      "description": "Per-user saved land measurement sessions"
+    },
+    "/users/{userId}/custom_units/{unitId}": {
+      "schema": { "$ref": "#/entities/CustomUnit" },
+      "description": "Per-user custom measurement units"
+    },
+    "/users/{userId}/user_maps/{mapId}": {
+      "schema": { "$ref": "#/entities/UserMap" },
+      "description": "Per-user uploaded Mouza/blueprint maps (up to 3)"
+    },
+    "/users/{userId}/preferences/{prefId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user measurement preferences"
+    }
+  }
+}

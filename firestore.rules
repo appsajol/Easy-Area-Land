@@ -1,0 +1,140 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTimestamp(ts) {
+      return ts is timestamp && ts <= request.time;
+    }
+
+    function isValidMeasurement(data, userId) {
+      return data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.mode in ['MAP', 'IMAGE', 'SHAPE'] &&
+             data.preferredUnitId is string && data.preferredUnitId.size() >= 1 && data.preferredUnitId.size() <= 40 &&
+             data.totalAreaSqMeters is number && data.totalAreaSqMeters >= 0 &&
+             data.totalPerimeterMeters is number && data.totalPerimeterMeters >= 0 &&
+             (!('calibrationPxPerFoot' in data) || (data.calibrationPxPerFoot is number && data.calibrationPxPerFoot >= 0)) &&
+             (!('mapId' in data) || (data.mapId is string && data.mapId.size() <= 120)) &&
+             (!('cameraLat' in data) || (data.cameraLat is number && data.cameraLat >= -90 && data.cameraLat <= 90)) &&
+             (!('cameraLng' in data) || (data.cameraLng is number && data.cameraLng >= -180 && data.cameraLng <= 180)) &&
+             (!('cameraZoom' in data) || (data.cameraZoom is number && data.cameraZoom >= 0 && data.cameraZoom <= 25)) &&
+             data.layers is list && data.layers.size() <= 50 &&
+             (data.layers.size() == 0 || data.layers[0] is map) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidCustomUnit(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 50 &&
+             data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 20 &&
+             data.sqMetersFactor is number && data.sqMetersFactor > 0 && data.sqMetersFactor <= 1000000000 &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidUserMap(data, userId) {
+      return data.userId == userId &&
+             data.name is string && data.name.size() >= 1 && data.name.size() <= 100 &&
+             data.widthPx is int && data.widthPx > 0 && data.widthPx <= 10000 &&
+             data.heightPx is int && data.heightPx > 0 && data.heightPx <= 10000 &&
+             (!('calibrationPxPerFoot' in data) || (data.calibrationPxPerFoot is number && data.calibrationPxPerFoot >= 0)) &&
+             (!('imageBase64' in data) || (data.imageBase64 is string && data.imageBase64.size() <= 750000)) &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.userId == userId &&
+             data.preferredUnitId is string && data.preferredUnitId.size() >= 1 && data.preferredUnitId.size() <= 40 &&
+             data.labelColorName in ['WHITE', 'BLACK', 'RED', 'BLUE', 'YELLOW'] &&
+             data.mapType in ['STANDARD', 'SATELLITE'] &&
+             isValidTimestamp(data.createdAt) &&
+             isValidTimestamp(data.updatedAt);
+    }
+
+    match /users/{userId}/measurements/{measurementId} {
+      allow get: if isOwner(userId) && isValidId(measurementId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(measurementId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'mode', 'preferredUnitId', 'totalAreaSqMeters', 'totalPerimeterMeters', 'layers', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'mode', 'preferredUnitId', 'totalAreaSqMeters', 'totalPerimeterMeters', 'calibrationPxPerFoot', 'mapId', 'cameraLat', 'cameraLng', 'cameraZoom', 'layers', 'createdAt', 'updatedAt']) &&
+                       isValidMeasurement(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(measurementId) &&
+                       isValidMeasurement(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'mode', 'preferredUnitId', 'totalAreaSqMeters', 'totalPerimeterMeters', 'calibrationPxPerFoot', 'mapId', 'cameraLat', 'cameraLng', 'cameraZoom', 'layers', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(measurementId);
+    }
+
+    match /users/{userId}/custom_units/{unitId} {
+      allow get: if isOwner(userId) && isValidId(unitId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(unitId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'symbol', 'sqMetersFactor', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'symbol', 'sqMetersFactor', 'createdAt', 'updatedAt']) &&
+                       isValidCustomUnit(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(unitId) &&
+                       isValidCustomUnit(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'symbol', 'sqMetersFactor', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(unitId);
+    }
+
+    match /users/{userId}/user_maps/{mapId} {
+      allow get: if isOwner(userId) && isValidId(mapId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(mapId) &&
+                       incoming().keys().hasAll(['userId', 'name', 'widthPx', 'heightPx', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'name', 'widthPx', 'heightPx', 'calibrationPxPerFoot', 'imageBase64', 'createdAt', 'updatedAt']) &&
+                       isValidUserMap(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(mapId) &&
+                       isValidUserMap(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['name', 'widthPx', 'heightPx', 'calibrationPxPerFoot', 'imageBase64', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(mapId);
+    }
+
+    match /users/{userId}/preferences/{prefId} {
+      allow get: if isOwner(userId) && isValidId(prefId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) && isValidId(prefId) &&
+                       incoming().keys().hasAll(['userId', 'preferredUnitId', 'labelColorName', 'mapType', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'preferredUnitId', 'labelColorName', 'mapType', 'createdAt', 'updatedAt']) &&
+                       isValidPreferences(incoming(), userId);
+      allow update: if isOwner(userId) && isValidId(prefId) &&
+                       isValidPreferences(incoming(), userId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['preferredUnitId', 'labelColorName', 'mapType', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(prefId);
+    }
+  }
+}
