@@ -56,9 +56,9 @@ keytool -genkeypair -v \
 > **Add the RELEASE Keystore SHA-1 Fingerprint!**
 > Run `keytool -list -v -keystore release.jks -alias upload` and add the **SHA-1** (and SHA-256) fingerprint to **Firebase Console → Project Settings → Your Android App** so Google Sign-In via Credential Manager works in release APKs.
 
-### 3. Required GitHub Actions Secrets
+### 3. GitHub Actions Secrets (Optional for Sideloading, Recommended for Production)
 
-Add these secrets under **Repository → Settings → Secrets and variables → Actions**:
+The release workflow works **out of the box** for APK sideloading even before secrets are added (it falls back to `debug.keystore.base64` and builds offline-ready). For production signing and Firebase Google Sign-In, add these secrets under **Repository → Settings → Secrets and variables → Actions**:
 
 | Secret Name | How to Generate / Value |
 | --- | --- |
@@ -70,14 +70,18 @@ Add these secrets under **Repository → Settings → Secrets and variables → 
 
 ### 4. Releasing a New Version
 
-Tag and push to trigger `.github/workflows/release.yml`:
+**Option A — One-Click from GitHub Actions UI (Recommended):**
+1. Open **Actions → Build and Release APK → Run workflow** in your GitHub repository.
+2. Enter a version name (e.g. `1.0.0`) and keep **Publish APK to GitHub Releases** checked.
+3. Once complete, `EasyArea-v1.0.0.apk` is automatically published under **Releases** for mobile download.
 
+**Option B — Push a Version Tag:**
 ```bash
 git tag v1.0.1
 git push origin v1.0.1
 ```
 
-GitHub Actions will build a minified, signed `EasyArea-v1.0.1.apk` and publish it to GitHub Releases automatically. You can also trigger manual builds via **Actions → Build and Release APK → Run workflow**.
+GitHub Actions runs unit tests, builds the minified signed `EasyArea-vX.Y.Z.apk`, uploads a workflow artifact, and publishes the APK directly to GitHub Releases.
 
 ---
 
