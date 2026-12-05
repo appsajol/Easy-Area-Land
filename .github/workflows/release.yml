@@ -70,8 +70,19 @@ jobs:
           elif [ -f "${{ github.workspace }}/debug.keystore.base64" ] && [ ! -f "${{ github.workspace }}/debug.keystore" ]; then
             base64 --decode "${{ github.workspace }}/debug.keystore.base64" > "${{ github.workspace }}/debug.keystore"
             echo "signing_mode=fallback-debug-keystore" >> "$GITHUB_OUTPUT"
+          elif [ ! -f "${{ github.workspace }}/debug.keystore" ]; then
+            keytool -genkeypair -noprompt \
+              -keystore "${{ github.workspace }}/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA \
+              -keysize 2048 \
+              -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+            echo "signing_mode=generated-debug-keystore" >> "$GITHUB_OUTPUT"
           else
-            echo "signing_mode=default" >> "$GITHUB_OUTPUT"
+            echo "signing_mode=existing-debug-keystore" >> "$GITHUB_OUTPUT"
           fi
           if [ -n "$GOOGLE_SERVICES_JSON_BASE64" ]; then
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > "${{ github.workspace }}/app/google-services.json"
