@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version_name:
-        description: "Version name (without leading v)"
+        description: "Version number only (e.g. 1.0.0 or 2.0.0)"
         required: false
         default: "1.0.0"
       publish_release:
@@ -50,7 +50,8 @@ jobs:
             VERSION="${GITHUB_REF_NAME#v}"
           else
             RAW_INPUT="${{ inputs.version_name }}"
-            VERSION="${RAW_INPUT#v}"
+            CLEAN=$(printf '%s' "$RAW_INPUT" | tr -d '[:space:]' | sed -E 's/\.apk$//I; s/^EasyArea[-_]?//I; s/^[vV]+//')
+            VERSION=$(printf '%s' "$CLEAN" | sed -E 's/[^0-9A-Za-z._-]+/-/g; s/^[.-]+//; s/[.-]+$//')
             VERSION="${VERSION:-1.0.${{ github.run_number }}}"
           fi
           echo "version_name=${VERSION}" >> "$GITHUB_OUTPUT"
