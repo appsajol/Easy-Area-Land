@@ -81,10 +81,13 @@ import com.example.ui.components.FloatingMeasurementHud
 import com.example.ui.components.LayersSheet
 import com.example.ui.components.SaveMeasurementDialog
 import com.example.ui.theme.IndigoPrimary
+import com.example.ui.theme.IndigoSoft
 import com.example.ui.theme.SlateBorder
 import com.example.ui.theme.SlateInk600
 import com.example.ui.theme.SlateInk900
 import com.example.ui.theme.SurfaceWhite
+import com.example.ui.theme.TabularReadoutStyle
+import androidx.compose.ui.unit.sp
 import com.google.android.gms.location.LocationServices
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -117,6 +120,9 @@ import org.osmdroid.util.GeoPoint as OsmGeoPoint
 import org.osmdroid.views.overlay.Marker as OsmMarker
 import org.osmdroid.views.overlay.Polygon as OsmPolygon
 import org.osmdroid.views.overlay.Polyline as OsmPolyline
+
+private const val MIN_MAP_ZOOM = 2.0
+private const val MAX_MAP_FORCE_ZOOM = 25.0
 
 private val EsriWorldImagerySource: OnlineTileSourceBase = object : OnlineTileSourceBase(
     "EsriWorldImagery",
@@ -253,9 +259,10 @@ fun MapWorkspaceScreen(
         MapView(context).apply {
             setMultiTouchControls(true)
             isTilesScaledToDpi = true
+            isFlingEnabled = true
             zoomController.setVisibility(CustomZoomButtonsController.Visibility.NEVER)
-            minZoomLevel = 3.0
-            maxZoomLevel = 19.5
+            minZoomLevel = MIN_MAP_ZOOM
+            maxZoomLevel = MAX_MAP_FORCE_ZOOM
             controller.setZoom(state.cameraZoom.toDouble())
             controller.setCenter(OsmGeoPoint(state.cameraLat, state.cameraLng))
 
@@ -323,6 +330,8 @@ fun MapWorkspaceScreen(
                 mapView.setTileSource(EsriWorldImagerySource)
             }
         }
+        mapView.minZoomLevel = MIN_MAP_ZOOM
+        mapView.maxZoomLevel = MAX_MAP_FORCE_ZOOM
         mapView.invalidate()
     }
 
@@ -476,7 +485,7 @@ fun MapWorkspaceScreen(
             val resultLatLng = geocodeAddress(context, query)
             onSetSearching(false)
             if (resultLatLng != null) {
-                onMoveCamera(resultLatLng.latitude, resultLatLng.longitude, 17f)
+                onMoveCamera(resultLatLng.latitude, resultLatLng.longitude, 18f)
             } else {
                 onMessage("Location not found for \"$query\"")
             }
@@ -685,28 +694,53 @@ fun MapWorkspaceScreen(
                 Icon(Icons.Rounded.MyLocation, contentDescription = "My location")
             }
 
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (state.cameraZoom > 19f) IndigoSoft else SurfaceWhite,
+                border = BorderStroke(1.dp, if (state.cameraZoom > 19f) IndigoPrimary else SlateBorder),
+                shadowElevation = 2.dp,
+            ) {
+                Text(
+                    text = if (state.cameraZoom > 19f) {
+                        "Force Z${UnitRegistry.formatValue(state.cameraZoom.toDouble(), 1)}"
+                    } else {
+                        "Z${UnitRegistry.formatValue(state.cameraZoom.toDouble(), 1)}"
+                    },
+                    style = TabularReadoutStyle.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (state.cameraZoom > 19f) IndigoPrimary else SlateInk600,
+                    ),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
             FilledTonalIconButton(
                 onClick = {
-                    mapView.controller.zoomIn()
+                    val target = (mapView.zoomLevelDouble + 1.0).coerceAtMost(MAX_MAP_FORCE_ZOOM)
+                    mapView.controller.zoomTo(target, 200L)
                     projectionTick++
                 },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = SurfaceWhite,
                     contentColor = SlateInk900,
                 ),
+                modifier = Modifier.testTag("map_zoom_in"),
             ) {
                 Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in")
             }
 
             FilledTonalIconButton(
                 onClick = {
-                    mapView.controller.zoomOut()
+                    val target = (mapView.zoomLevelDouble - 1.0).coerceAtLeast(MIN_MAP_ZOOM)
+                    mapView.controller.zoomTo(target, 200L)
                     projectionTick++
                 },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = SurfaceWhite,
                     contentColor = SlateInk900,
                 ),
+                modifier = Modifier.testTag("map_zoom_out"),
             ) {
                 Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out")
             }

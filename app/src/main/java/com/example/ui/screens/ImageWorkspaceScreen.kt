@@ -68,13 +68,16 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -114,8 +117,30 @@ import com.example.ui.theme.SlateInk600
 import com.example.ui.theme.SlateInk900
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.TabularReadoutStyle
+import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+
+private const val MIN_IMAGE_ZOOM = 0.25f
+private const val MAX_IMAGE_ZOOM = 250f
+
+private fun clampImageScreenOrigin(
+    rawOrigin: Offset,
+    scaledW: Float,
+    scaledH: Float,
+    containerW: Float,
+    containerH: Float,
+): Offset {
+    val margin = 64f
+    val minX = min(margin - scaledW, containerW - margin)
+    val maxX = max(margin - scaledW, containerW - margin)
+    val minY = min(margin - scaledH, containerH - margin)
+    val maxY = max(margin - scaledH, containerH - margin)
+    return Offset(
+        x = rawOrigin.x.coerceIn(minX, maxX),
+        y = rawOrigin.y.coerceIn(minY, maxY),
+    )
+}
 
 @Composable
 fun ImageWorkspaceScreen(
@@ -250,7 +275,9 @@ fun ImageWorkspaceScreen(
 
             val latestBaseScale by rememberUpdatedState(baseScale)
             val latestBaseOffset by rememberUpdatedState(Offset(baseOffsetX, baseOffsetY))
+            val latestContainerSize by rememberUpdatedState(containerW to containerH)
             val latestImgSize by rememberUpdatedState(imgW to imgH)
+            val latestScale by rememberUpdatedState(scale)
             val latestCanTap by rememberUpdatedState(state.isMarkEnabled || state.isCalibrating)
             val latestOnCanvasTap by rememberUpdatedState(onCanvasTap)
 
@@ -263,7 +290,7 @@ fun ImageWorkspaceScreen(
             }
 
             fun screenToImage(screen: Offset): PlanarPoint {
-                val effectiveScale = (latestBaseScale * scale).coerceAtLeast(0.001f)
+                val effectiveScale = (latestBaseScale * scale).coerceAtLeast(0.0001f)
                 val origin = latestBaseOffset
                 val (w, h) = latestImgSize
                 val x = ((screen.x - origin.x - panOffset.x) / effectiveScale).toDouble()
@@ -273,45 +300,79 @@ fun ImageWorkspaceScreen(
                 return PlanarPoint(x, y)
             }
 
+            fun applyZoomAtAnchor(zoomFactorInput: Float, anchor: Offset, panDelta: Offset = Offset.Zero) {
+                val oldScale = scale
+                val newScale = (oldScale * zoomFactorInput).coerceIn(MIN_IMAGE_ZOOM, MAX_IMAGE_ZOOM)
+                val zoomRatio = newScale / oldScale
+                val origin = latestBaseOffset
+                val oldScreenOrigin = origin + panOffset
+                val rawScreenOrigin = anchor - (anchor - panDelta - oldScreenOrigin) * zoomRatio
+                val (cw, ch) = latestContainerSize
+                val (iw, ih) = latestImgSize
+                val clampedOrigin = clampImageScreenOrigin(
+                    rawOrigin = rawScreenOrigin,
+                    scaledW = iw * latestBaseScale * newScale,
+                    scaledH = ih * latestBaseScale * newScale,
+                    containerW = cw,
+                    containerH = ch,
+                )
+                panOffset = clampedOrigin - origin
+                scale = newScale
+            }
+
             // Deep-Zoom & Pan Canvas + Tap Gesture Layer
             Box(
                 modifier = Modifier
                     .fillMaxSize()
+                    .clipToBounds()
                     .pointerInput(activeMap.id) {
                         detectTransformGestures { centroid, pan, zoom, _ ->
-                            val oldScale = scale
-                            val newScale = (oldScale * zoom).coerceIn(0.6f, 24f)
-                            val zoomFactor = newScale / oldScale
-                            val origin = latestBaseOffset
-                            val relCentroid = centroid - origin - panOffset
-                            panOffset = panOffset + pan - relCentroid * (zoomFactor - 1f)
-                            scale = newScale
+                            applyZoomAtAnchor(
+                                zoomFactorInput = zoom,
+                                anchor = centroid,
+                                panDelta = pan,
+                            )
                         }
                     }
-                    .pointerInput(activeMap.id) {
-                        detectTapGestures { tapOffset ->
-                            if (latestCanTap) {
-                                latestOnCanvasTap(screenToImage(tapOffset))
-                            }
-                        }
+                    .pointerInput(activeMap.id, state.isMarkEnabled, state.isCalibrating) {
+                        detectTapGestures(
+                            onDoubleTap = if (state.isMarkEnabled || state.isCalibrating) {
+                                null
+                            } else {
+                                { tapOffset ->
+                                    if (scale >= 24f) {
+                                        scale = 1f
+                                        panOffset = Offset.Zero
+                                    } else {
+                                        applyZoomAtAnchor(zoomFactorInput = 3f, anchor = tapOffset)
+                                    }
+                                }
+                            },
+                            onTap = { tapOffset ->
+                                if (latestCanTap) {
+                                    latestOnCanvasTap(screenToImage(tapOffset))
+                                }
+                            },
+                        )
                     }
             ) {
-                // Rendered Blueprint Image
+                // Rendered Blueprint Image (scaled via GPU graphicsLayer so layout bounds never clamp deep zoom)
                 Image(
                     bitmap = bmp.asImageBitmap(),
                     contentDescription = activeMap.name,
                     contentScale = ContentScale.FillBounds,
                     modifier = Modifier
-                        .offset {
-                            IntOffset(
-                                (baseOffsetX + panOffset.x).roundToInt(),
-                                (baseOffsetY + panOffset.y).roundToInt(),
-                            )
-                        }
                         .size(
-                            width = with(density) { (imgW * baseScale * scale).toDp() },
-                            height = with(density) { (imgH * baseScale * scale).toDp() },
-                        ),
+                            width = with(density) { (imgW * baseScale).toDp() },
+                            height = with(density) { (imgH * baseScale).toDp() },
+                        )
+                        .graphicsLayer {
+                            transformOrigin = TransformOrigin(0f, 0f)
+                            translationX = baseOffsetX + panOffset.x
+                            translationY = baseOffsetY + panOffset.y
+                            scaleX = scale
+                            scaleY = scale
+                        },
                 )
 
                 // Vector Polygons & Calibration Line
@@ -426,14 +487,15 @@ fun ImageWorkspaceScreen(
                                 )
                             }
                             .size(36.dp)
-                            .pointerInput(index, activeMap.id, scale, panOffset) {
+                            .pointerInput(index, activeMap.id) {
                                 detectDragGestures { change, dragAmount ->
                                     change.consume()
-                                    val effScale = (baseScale * scale).coerceAtLeast(0.001f)
+                                    val effScale = (latestBaseScale * latestScale).coerceAtLeast(0.0001f)
+                                    val (w, h) = latestImgSize
                                     val current = state.activePoints.getOrNull(index) ?: return@detectDragGestures
                                     val updated = PlanarPoint(
-                                        x = (current.x + dragAmount.x / effScale).coerceIn(0.0, imgW.toDouble()),
-                                        y = (current.y + dragAmount.y / effScale).coerceIn(0.0, imgH.toDouble()),
+                                        x = (current.x + dragAmount.x / effScale).coerceIn(0.0, w.toDouble()),
+                                        y = (current.y + dragAmount.y / effScale).coerceIn(0.0, h.toDouble()),
                                     )
                                     onMovePoint(index, updated)
                                 }
@@ -567,7 +629,7 @@ fun ImageWorkspaceScreen(
             }
         }
 
-        // Bottom-Right Canvas Controls (Zoom In, Zoom Out, Fit-to-Screen, Close Map)
+        // Bottom-Right Canvas Controls (Force Zoom readout, Zoom In, Zoom Out, Fit-to-Screen, Close Map)
         Column(
             modifier = Modifier
                 .align(Alignment.BottomEnd)
@@ -575,21 +637,50 @@ fun ImageWorkspaceScreen(
             verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.End,
         ) {
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (scale > 1.05f) IndigoSoft else SurfaceWhite,
+                border = BorderStroke(1.dp, if (scale > 1.05f) IndigoPrimary else SlateBorder),
+                shadowElevation = 2.dp,
+            ) {
+                Text(
+                    text = if (scale > 1.05f) {
+                        "Force ${UnitRegistry.formatValue(scale.toDouble(), 1)}x"
+                    } else {
+                        "${UnitRegistry.formatValue(scale.toDouble(), 1)}x"
+                    },
+                    style = TabularReadoutStyle.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (scale > 1.05f) IndigoPrimary else SlateInk600,
+                    ),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
             FilledTonalIconButton(
                 onClick = {
-                    if (bitmap != null) {
-                        val oldScale = scale
-                        val newScale = (oldScale * 1.4f).coerceIn(0.6f, 24f)
-                        val zoomFactor = newScale / oldScale
-                        val imgW = bitmap!!.width.toFloat().coerceAtLeast(1f)
-                        val imgH = bitmap!!.height.toFloat().coerceAtLeast(1f)
-                        val baseScale = min(containerW / imgW, containerH / imgH) * 0.94f
-                        val baseOffsetX = (containerW - imgW * baseScale) / 2f
-                        val baseOffsetY = (containerH - imgH * baseScale) / 2f + with(density) { 42.dp.toPx() }
-                        val relCenter = Offset(containerW / 2f, containerH / 2f) - Offset(baseOffsetX, baseOffsetY) - panOffset
-                        panOffset = panOffset - relCenter * (zoomFactor - 1f)
-                        scale = newScale
-                    }
+                    val bmpNow = bitmap ?: return@FilledTonalIconButton
+                    val w = bmpNow.width.toFloat().coerceAtLeast(1f)
+                    val h = bmpNow.height.toFloat().coerceAtLeast(1f)
+                    val bScale = min(containerW / w, containerH / h) * 0.94f
+                    val origin = Offset(
+                        (containerW - w * bScale) / 2f,
+                        (containerH - h * bScale) / 2f + with(density) { 42.dp.toPx() },
+                    )
+                    val oldScale = scale
+                    val newScale = (oldScale * 1.6f).coerceIn(MIN_IMAGE_ZOOM, MAX_IMAGE_ZOOM)
+                    val zoomRatio = newScale / oldScale
+                    val center = Offset(containerW / 2f, containerH / 2f)
+                    val rawScreenOrigin = center - (center - (origin + panOffset)) * zoomRatio
+                    panOffset = clampImageScreenOrigin(
+                        rawOrigin = rawScreenOrigin,
+                        scaledW = w * bScale * newScale,
+                        scaledH = h * bScale * newScale,
+                        containerW = containerW,
+                        containerH = containerH,
+                    ) - origin
+                    scale = newScale
                 },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = SurfaceWhite,
@@ -602,19 +693,27 @@ fun ImageWorkspaceScreen(
 
             FilledTonalIconButton(
                 onClick = {
-                    if (bitmap != null) {
-                        val oldScale = scale
-                        val newScale = (oldScale / 1.4f).coerceIn(0.6f, 24f)
-                        val zoomFactor = newScale / oldScale
-                        val imgW = bitmap!!.width.toFloat().coerceAtLeast(1f)
-                        val imgH = bitmap!!.height.toFloat().coerceAtLeast(1f)
-                        val baseScale = min(containerW / imgW, containerH / imgH) * 0.94f
-                        val baseOffsetX = (containerW - imgW * baseScale) / 2f
-                        val baseOffsetY = (containerH - imgH * baseScale) / 2f + with(density) { 42.dp.toPx() }
-                        val relCenter = Offset(containerW / 2f, containerH / 2f) - Offset(baseOffsetX, baseOffsetY) - panOffset
-                        panOffset = panOffset - relCenter * (zoomFactor - 1f)
-                        scale = newScale
-                    }
+                    val bmpNow = bitmap ?: return@FilledTonalIconButton
+                    val w = bmpNow.width.toFloat().coerceAtLeast(1f)
+                    val h = bmpNow.height.toFloat().coerceAtLeast(1f)
+                    val bScale = min(containerW / w, containerH / h) * 0.94f
+                    val origin = Offset(
+                        (containerW - w * bScale) / 2f,
+                        (containerH - h * bScale) / 2f + with(density) { 42.dp.toPx() },
+                    )
+                    val oldScale = scale
+                    val newScale = (oldScale / 1.6f).coerceIn(MIN_IMAGE_ZOOM, MAX_IMAGE_ZOOM)
+                    val zoomRatio = newScale / oldScale
+                    val center = Offset(containerW / 2f, containerH / 2f)
+                    val rawScreenOrigin = center - (center - (origin + panOffset)) * zoomRatio
+                    panOffset = clampImageScreenOrigin(
+                        rawOrigin = rawScreenOrigin,
+                        scaledW = w * bScale * newScale,
+                        scaledH = h * bScale * newScale,
+                        containerW = containerW,
+                        containerH = containerH,
+                    ) - origin
+                    scale = newScale
                 },
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = SurfaceWhite,

@@ -70,18 +70,18 @@ The release workflow works **out of the box** for APK sideloading even before se
 
 ### 4. Releasing a New Version
 
-**Option A — One-Click from GitHub Actions UI (Recommended):**
-1. Open **Actions → Build and Release APK → Run workflow** in your GitHub repository.
-2. Enter a version name (e.g. `1.0.0`) and keep **Publish APK to GitHub Releases** checked.
-3. Once complete, `EasyArea-v1.0.0.apk` is automatically published under **Releases** for mobile download.
+**Option A — Automatic on Every Push (Default):**
+Simply push code to GitHub (or use **Push to GitHub** in AI Studio). `.github/workflows/release.yml` automatically starts, runs unit tests, builds `EasyArea-v1.0.<run_number>.apk`, and publishes it directly under **Releases**.
 
-**Option B — Push a Version Tag:**
+**Option B — Manual Custom Version from GitHub Actions UI:**
+1. Open **Actions → Build and Release APK → Run workflow**.
+2. Enter a version number (e.g. `2.0.0`) and keep **Publish APK to GitHub Releases** checked.
+
+**Option C — Push a Version Tag:**
 ```bash
-git tag v1.0.1
-git push origin v1.0.1
+git tag v2.0.0
+git push origin v2.0.0
 ```
-
-GitHub Actions runs unit tests, builds the minified signed `EasyArea-vX.Y.Z.apk`, uploads a workflow artifact, and publishes the APK directly to GitHub Releases.
 
 ---
 
