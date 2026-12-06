@@ -34,6 +34,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
@@ -174,6 +175,42 @@ private val EsriReferenceLabelsSource: OnlineTileSourceBase = object : OnlineTil
         val x = MapTileIndex.getX(pMapTileIndex)
         val y = MapTileIndex.getY(pMapTileIndex)
         return "${baseUrl}$z/$y/$x"
+    }
+}
+
+private val EsriWorldTransportationSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
+    "EsriWorldTransportation",
+    1,
+    19,
+    256,
+    "",
+    arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/"),
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        val z = MapTileIndex.getZoom(pMapTileIndex)
+        val x = MapTileIndex.getX(pMapTileIndex)
+        val y = MapTileIndex.getY(pMapTileIndex)
+        return "${baseUrl}$z/$y/$x"
+    }
+}
+
+private val CartoVoyagerLabelsSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
+    "CartoVoyagerLabels",
+    1,
+    20,
+    256,
+    ".png",
+    arrayOf(
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager_only_labels/",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager_only_labels/",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager_only_labels/",
+    ),
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        val z = MapTileIndex.getZoom(pMapTileIndex)
+        val x = MapTileIndex.getX(pMapTileIndex)
+        val y = MapTileIndex.getY(pMapTileIndex)
+        return "${baseUrl}$z/$x/$y.png"
     }
 }
 
@@ -318,10 +355,25 @@ fun MapWorkspaceScreen(
 
     var projectionTick by remember { mutableIntStateOf(0) }
     var isDraggingMarker by remember { mutableStateOf(false) }
+    var showHybridRoads by remember { mutableStateOf(true) }
 
     val pinDrawable = remember(context) { createCornerPinDrawable(context) }
     val satelliteLabelsOverlay = remember(context) {
         val provider = MapTileProviderBasic(context, EsriReferenceLabelsSource)
+        TilesOverlay(provider, context).apply {
+            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
+            loadingLineColor = android.graphics.Color.TRANSPARENT
+        }
+    }
+    val satelliteTransportationOverlay = remember(context) {
+        val provider = MapTileProviderBasic(context, EsriWorldTransportationSource)
+        TilesOverlay(provider, context).apply {
+            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
+            loadingLineColor = android.graphics.Color.TRANSPARENT
+        }
+    }
+    val cartoLocalLabelsOverlay = remember(context) {
+        val provider = MapTileProviderBasic(context, CartoVoyagerLabelsSource)
         TilesOverlay(provider, context).apply {
             loadingBackgroundColor = android.graphics.Color.TRANSPARENT
             loadingLineColor = android.graphics.Color.TRANSPARENT
@@ -461,6 +513,7 @@ fun MapWorkspaceScreen(
         state.kmlPlacemarks,
         overlayBitmaps.size,
         mapLayerType,
+        showHybridRoads,
         hasLocationPermission,
         isDraggingMarker,
     ) {
@@ -472,7 +525,12 @@ fun MapWorkspaceScreen(
         overlays.clear()
 
         if (mapLayerType == MapLayerType.SATELLITE) {
-            overlays.add(satelliteLabelsOverlay)
+            if (showHybridRoads) {
+                overlays.add(satelliteTransportationOverlay)
+                overlays.add(cartoLocalLabelsOverlay)
+            } else {
+                overlays.add(satelliteLabelsOverlay)
+            }
         }
         overlays.add(tapEventsOverlay)
 
@@ -848,15 +906,53 @@ fun MapWorkspaceScreen(
                     }
 
                     Surface(
+                        onClick = {
+                            runCatching {
+                                val gmmIntent = Intent(
+                                    Intent.ACTION_VIEW,
+                                    Uri.parse("geo:${state.cameraLat},${state.cameraLng}?z=${state.cameraZoom.roundToInt()}&q=${state.cameraLat},${state.cameraLng}"),
+                                )
+                                context.startActivity(gmmIntent)
+                            }.onFailure {
+                                onMessage("No maps app found to open location")
+                            }
+                        },
+                        shape = RoundedCornerShape(8.dp),
+                        color = SurfaceWhite.copy(alpha = 0.9f),
+                        border = BorderStroke(0.5.dp, SlateBorder),
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                                contentDescription = "Open in Google Maps",
+                                tint = IndigoPrimary,
+                                modifier = Modifier.size(12.dp),
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text(
+                                text = "Open in Google Maps",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = IndigoPrimary,
+                            )
+                        }
+                    }
+
+                    Surface(
                         shape = RoundedCornerShape(8.dp),
                         color = SurfaceWhite.copy(alpha = 0.88f),
                         border = BorderStroke(0.5.dp, SlateBorder),
                     ) {
                         Text(
-                            text = if (mapLayerType == MapLayerType.SATELLITE) {
-                                "© Esri World Imagery"
-                            } else {
-                                "© OpenStreetMap"
+                            text = when {
+                                mapLayerType == MapLayerType.SATELLITE && showHybridRoads ->
+                                    "© Esri + OSM Hybrid"
+                                mapLayerType == MapLayerType.SATELLITE ->
+                                    "© Esri World Imagery"
+                                else ->
+                                    "© OpenStreetMap"
                             },
                             style = MaterialTheme.typography.labelSmall,
                             color = SlateInk600,
@@ -902,7 +998,17 @@ fun MapWorkspaceScreen(
                     }
 
                     Surface(
-                        onClick = onToggleMapType,
+                        onClick = {
+                            if (mapLayerType == MapLayerType.SATELLITE && showHybridRoads) {
+                                showHybridRoads = false
+                            } else if (mapLayerType == MapLayerType.SATELLITE) {
+                                showHybridRoads = true
+                                onToggleMapType()
+                            } else {
+                                showHybridRoads = true
+                                onToggleMapType()
+                            }
+                        },
                         shape = RoundedCornerShape(12.dp),
                         color = SurfaceWhite,
                         border = BorderStroke(1.dp, SlateBorder),
@@ -920,8 +1026,13 @@ fun MapWorkspaceScreen(
                                 modifier = Modifier.size(18.dp),
                             )
                             Spacer(Modifier.width(6.dp))
+                            val styleLabel = when {
+                                mapLayerType == MapLayerType.SATELLITE && showHybridRoads -> "Hybrid"
+                                mapLayerType == MapLayerType.SATELLITE -> "Satellite"
+                                else -> "Street"
+                            }
                             Text(
-                                text = mapLayerType.label,
+                                text = styleLabel,
                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                 color = SlateInk900,
                             )
