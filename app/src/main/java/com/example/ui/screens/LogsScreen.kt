@@ -94,10 +94,15 @@ fun LogsScreen(
     var searchQuery by remember { mutableStateOf("") }
 
     val filtered = remember(measurements, modeFilter, searchQuery) {
+        val q = searchQuery.trim()
         measurements.filter { item ->
             val matchesMode = modeFilter == null || item.mode == modeFilter
-            val matchesQuery = searchQuery.isBlank() ||
-                item.title.contains(searchQuery.trim(), ignoreCase = true)
+            val matchesQuery = q.isBlank() ||
+                item.title.contains(q, ignoreCase = true) ||
+                item.layers.any {
+                    it.daagNumber.contains(q, ignoreCase = true) ||
+                        it.name.contains(q, ignoreCase = true)
+                }
             matchesMode && matchesQuery
         }
     }
@@ -127,7 +132,7 @@ fun LogsScreen(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
-            placeholder = { Text("Search logs by title...") },
+            placeholder = { Text("Search logs by title or Daag number...") },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null) },
             singleLine = true,
             shape = RoundedCornerShape(14.dp),
@@ -420,7 +425,10 @@ fun LogsScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                         ) {
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Row(
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                modifier = Modifier.weight(1f),
+                                            ) {
                                                 Box(
                                                     modifier = Modifier
                                                         .size(9.dp)
@@ -428,6 +436,20 @@ fun LogsScreen(
                                                         .background(dotColor)
                                                 )
                                                 Spacer(Modifier.width(8.dp))
+                                                if (layer.daagNumber.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = IndigoSoft,
+                                                        modifier = Modifier.padding(end = 6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "Daag ${layer.daagNumber}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = IndigoPrimary,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
                                                 Text(
                                                     text = layer.name.ifBlank { "Layer ${idx + 1}" },
                                                     style = MaterialTheme.typography.bodyMedium,

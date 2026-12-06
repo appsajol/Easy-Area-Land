@@ -51,7 +51,23 @@ data class PolygonLayer(
     val areaSqMeters: Double,
     val perimeterMeters: Double,
     val points: List<MeasurementPoint>,
-)
+    val daagNumber: String = "",
+) {
+    /** Returns a concise label prioritizing Daag number when available. */
+    fun displayLabel(): String = when {
+        daagNumber.isNotBlank() && name.isNotBlank() &&
+            !name.equals("Daag $daagNumber", ignoreCase = true) &&
+            !name.equals(daagNumber, ignoreCase = true) -> "Daag $daagNumber • $name"
+        daagNumber.isNotBlank() -> "Daag $daagNumber"
+        else -> name
+    }
+
+    /** Short badge text shown directly over polygons on the map or image canvas. */
+    fun shortBadgeLabel(): String = when {
+        daagNumber.isNotBlank() -> "Daag $daagNumber"
+        else -> name
+    }
+}
 
 data class SavedMeasurementModel(
     val id: String,

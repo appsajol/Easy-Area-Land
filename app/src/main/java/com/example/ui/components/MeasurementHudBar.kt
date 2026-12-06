@@ -21,6 +21,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Edit
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
@@ -443,6 +444,80 @@ fun FloatingMeasurementHud(
             }
         }
     }
+
+    editingLayer?.let { target ->
+        DaagLayerDialog(
+            title = "Edit Plot / Daag Number",
+            confirmText = "Update",
+            initialDaag = target.daagNumber,
+            initialName = target.name,
+            onConfirm = { daag, name ->
+                editingLayer = null
+                onEditLayer?.invoke(target, daag, name)
+            },
+            onDismiss = { editingLayer = null },
+        )
+    }
+}
+
+@Composable
+fun DaagLayerDialog(
+    title: String,
+    confirmText: String = "Add Layer",
+    initialDaag: String = "",
+    initialName: String = "",
+    onConfirm: (daagNumber: String, plotName: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var daagNumber by remember(initialDaag) { mutableStateOf(initialDaag) }
+    var plotName by remember(initialName) { mutableStateOf(initialName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceWhite,
+        title = { Text(title, color = SlateInk900) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Track this land plot by Daag / Plot number (optional).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SlateInk600,
+                )
+                OutlinedTextField(
+                    value = daagNumber,
+                    onValueChange = { daagNumber = it.take(32) },
+                    label = { Text("Daag / Plot No. (e.g. 412 or CS-105)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daag_number_input"),
+                )
+                OutlinedTextField(
+                    value = plotName,
+                    onValueChange = { plotName = it.take(60) },
+                    label = { Text("Plot Label / Mouza Note") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("plot_name_input"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(daagNumber, plotName) },
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                modifier = Modifier.testTag("confirm_daag_layer_button"),
+            ) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable
@@ -496,10 +571,12 @@ fun LayersSheet(
     onDeleteLayer: (String) -> Unit,
     onAddCurrentAsLayer: () -> Unit,
     onDismiss: () -> Unit,
+    onEditLayer: ((PolygonLayer, String, String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val totalAreaSqM = savedLayers.sumOf { it.areaSqMeters } + activeAreaSqMeters
     val totalPerimM = savedLayers.sumOf { it.perimeterMeters } + activePerimeterMeters
+    var editingLayer by remember { mutableStateOf<PolygonLayer?>(null) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -662,14 +739,45 @@ fun LayersSheet(
                                         )
                                         Spacer(Modifier.width(10.dp))
                                         Column {
-                                            Text(
-                                                text = layer.name,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                color = SlateInk900,
-                                            )
+                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                if (layer.daagNumber.isNotBlank()) {
+                                                    Surface(
+                                                        shape = RoundedCornerShape(6.dp),
+                                                        color = IndigoSoft,
+                                                        modifier = Modifier.padding(end = 6.dp),
+                                                    ) {
+                                                        Text(
+                                                            text = "Daag ${layer.daagNumber}",
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = IndigoPrimary,
+                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                                        )
+                                                    }
+                                                }
+                                                Text(
+                                                    text = layer.name,
+                                                    style = MaterialTheme.typography.titleSmall,
+                                                    color = SlateInk900,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis,
+                                                )
+                                            }
                                             Text(
                                                 text = "${UnitRegistry.formatCompact(UnitRegistry.convertAreaFromSqMeters(layer.areaSqMeters, areaUnit))} ${areaUnit.symbol} (${UnitRegistry.formatCompact(layer.areaSqMeters / UnitRegistry.SQ_METERS_PER_SQ_FOOT)} ft²)",
                                                 style = TabularReadoutStyle.copy(fontSize = 12.sp, color = SlateInk600),
+                                            )
+                                        }
+                                    }
+
+                                    if (onEditLayer != null) {
+                                        IconButton(
+                                            onClick = { editingLayer = layer },
+                                            modifier = Modifier.testTag("edit_layer_${layer.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Outlined.Edit,
+                                                contentDescription = "Edit Daag number",
+                                                tint = IndigoPrimary,
                                             )
                                         }
                                     }
@@ -705,6 +813,80 @@ fun LayersSheet(
             }
         }
     }
+
+    editingLayer?.let { target ->
+        DaagLayerDialog(
+            title = "Edit Plot / Daag Number",
+            confirmText = "Update",
+            initialDaag = target.daagNumber,
+            initialName = target.name,
+            onConfirm = { daag, name ->
+                editingLayer = null
+                onEditLayer?.invoke(target, daag, name)
+            },
+            onDismiss = { editingLayer = null },
+        )
+    }
+}
+
+@Composable
+fun DaagLayerDialog(
+    title: String,
+    confirmText: String = "Add Layer",
+    initialDaag: String = "",
+    initialName: String = "",
+    onConfirm: (daagNumber: String, plotName: String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var daagNumber by remember(initialDaag) { mutableStateOf(initialDaag) }
+    var plotName by remember(initialName) { mutableStateOf(initialName) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = SurfaceWhite,
+        title = { Text(title, color = SlateInk900) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "Track this land plot by Daag / Plot number (optional).",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SlateInk600,
+                )
+                OutlinedTextField(
+                    value = daagNumber,
+                    onValueChange = { daagNumber = it.take(32) },
+                    label = { Text("Daag / Plot No. (e.g. 412 or CS-105)") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("daag_number_input"),
+                )
+                OutlinedTextField(
+                    value = plotName,
+                    onValueChange = { plotName = it.take(60) },
+                    label = { Text("Plot Label / Mouza Note") },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("plot_name_input"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(daagNumber, plotName) },
+                colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                modifier = Modifier.testTag("confirm_daag_layer_button"),
+            ) {
+                Text(confirmText)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        },
+    )
 }
 
 @Composable

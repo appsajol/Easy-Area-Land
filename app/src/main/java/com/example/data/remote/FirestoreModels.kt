@@ -51,6 +51,7 @@ data class FirestoreMeasurementDoc(
                 areaSqMeters = (layerMap["areaSqMeters"] as? Number)?.toDouble() ?: 0.0,
                 perimeterMeters = (layerMap["perimeterMeters"] as? Number)?.toDouble() ?: 0.0,
                 points = pts,
+                daagNumber = (layerMap["daagNumber"] as? String).orEmpty(),
             )
         }
         return SavedMeasurementModel(
@@ -78,6 +79,7 @@ data class FirestoreMeasurementDoc(
                 mapOf(
                     "id" to layer.id,
                     "name" to layer.name,
+                    "daagNumber" to layer.daagNumber,
                     "colorHex" to layer.colorHex,
                     "areaSqMeters" to layer.areaSqMeters.coerceAtLeast(0.0),
                     "perimeterMeters" to layer.perimeterMeters.coerceAtLeast(0.0),
@@ -107,6 +109,7 @@ data class FirestoreMeasurementDoc(
                 mapOf(
                     "id" to layer.id,
                     "name" to layer.name,
+                    "daagNumber" to layer.daagNumber,
                     "colorHex" to layer.colorHex,
                     "areaSqMeters" to layer.areaSqMeters.coerceAtLeast(0.0),
                     "perimeterMeters" to layer.perimeterMeters.coerceAtLeast(0.0),

@@ -93,10 +93,12 @@ import com.example.data.LabelColorOption
 import com.example.data.UserMapModel
 import com.example.data.local.MapImageStorage
 import com.example.domain.AreaUnit
+import com.example.domain.GeoOverlayMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
 import com.example.domain.UnitRegistry
 import com.example.ui.ImageSessionState
+import com.example.ui.components.DaagLayerDialog
 import com.example.ui.components.FloatingMeasurementHud
 import com.example.ui.components.LayersSheet
 import com.example.ui.components.SaveMeasurementDialog
@@ -164,7 +166,8 @@ fun ImageWorkspaceScreen(
     onDismissCalibration: () -> Unit,
     onUndo: () -> Unit,
     onClear: () -> Unit,
-    onAddLayer: () -> Unit,
+    onAddLayer: (String, String) -> Unit,
+    onEditLayer: (String, String, String) -> Unit,
     onSelectLayer: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
     onSaveMeasurement: (String) -> Unit,
@@ -234,6 +237,7 @@ fun ImageWorkspaceScreen(
 
     var showLayersSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
+    var showAddDaagDialog by remember { mutableStateOf(false) }
     var bitmap by remember(activeMap.id, activeMap.localFilePath) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(activeMap.id, activeMap.localFilePath) {
@@ -475,6 +479,22 @@ fun ImageWorkspaceScreen(
                     }
                 }
 
+                // Daag / Plot Number Badges on Saved Layers
+                state.savedLayers.forEach { layer ->
+                    val centroid = GeoOverlayMath.polygonCentroid(layer.points)
+                    if (centroid != null && layer.points.size >= 3) {
+                        val screenCenter = imageToScreen(PlanarPoint(centroid.a, centroid.b))
+                        val areaText = UnitRegistry.formatCompact(
+                            UnitRegistry.convertAreaFromSqMeters(layer.areaSqMeters, activeAreaUnit)
+                        )
+                        PolygonLabelBadge(
+                            center = screenCenter,
+                            text = "${layer.shortBadgeLabel()} • $areaText ${activeAreaUnit.symbol}",
+                            isHighlighted = layer.id == state.highlightedLayerId,
+                        )
+                    }
+                }
+
                 // Draggable Vertex Pins for Active Polygon
                 state.activePoints.forEachIndexed { index, pt ->
                     val screenPt = imageToScreen(pt)
@@ -541,7 +561,13 @@ fun ImageWorkspaceScreen(
                 onSecondaryToolClick = onToggleCalibrate,
                 onSaveClick = { showSaveDialog = true },
                 onLayersClick = { showLayersSheet = true },
-                onAddLayerClick = onAddLayer,
+                onAddLayerClick = {
+                    if (state.activePoints.size >= 3) {
+                        showAddDaagDialog = true
+                    } else {
+                        onAddLayer("", "")
+                    }
+                },
                 onUndoClick = onUndo,
                 onClearClick = onClear,
             )
@@ -843,8 +869,28 @@ fun ImageWorkspaceScreen(
             areaUnit = activeAreaUnit,
             onSelectLayer = onSelectLayer,
             onDeleteLayer = onDeleteLayer,
-            onAddCurrentAsLayer = onAddLayer,
+            onAddCurrentAsLayer = {
+                showLayersSheet = false
+                if (state.activePoints.size >= 3) {
+                    showAddDaagDialog = true
+                } else {
+                    onAddLayer("", "")
+                }
+            },
             onDismiss = { showLayersSheet = false },
+            onEditLayer = { layer, daag, name -> onEditLayer(layer.id, daag, name) },
+        )
+    }
+
+    if (showAddDaagDialog) {
+        DaagLayerDialog(
+            title = "Add Daag / Plot Layer",
+            initialName = "Dag Layer ${state.savedLayers.size + 1}",
+            onConfirm = { daag, name ->
+                showAddDaagDialog = false
+                onAddLayer(daag, name)
+            },
+            onDismiss = { showAddDaagDialog = false },
         )
     }
 
@@ -887,6 +933,34 @@ fun EdgeDistanceBadge(
                 color = textColor,
             ),
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+fun PolygonLabelBadge(
+    center: Offset,
+    text: String,
+    isHighlighted: Boolean,
+) {
+    Surface(
+        shape = RoundedCornerShape(999.dp),
+        color = if (isHighlighted) IndigoPrimary else Color(0xD90F172A),
+        border = BorderStroke(1.dp, SurfaceWhite.copy(alpha = 0.8f)),
+        shadowElevation = 3.dp,
+        modifier = Modifier.offset {
+            IntOffset((center.x - 54f).roundToInt(), (center.y - 14f).roundToInt())
+        },
+    ) {
+        Text(
+            text = text,
+            style = TabularReadoutStyle.copy(
+                fontSize = 10.sp,
+                fontWeight = FontWeight.Bold,
+                color = SurfaceWhite,
+            ),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             maxLines = 1,
         )
     }

@@ -6,6 +6,7 @@ import android.util.Log
 import com.example.data.CustomUnitModel
 import com.example.data.LabelColorOption
 import com.example.data.MapLayerType
+import com.example.data.MapOverlayWorkspaceState
 import com.example.data.MeasurementMode
 import com.example.data.PolygonLayer
 import com.example.data.SavedMeasurementModel
@@ -15,6 +16,7 @@ import com.example.data.auth.GoogleAuthManager
 import com.example.data.local.AppDatabase
 import com.example.data.local.CustomUnitEntity
 import com.example.data.local.MapImageStorage
+import com.example.data.local.MapOverlayStorage
 import com.example.data.local.SavedMeasurementEntity
 import com.example.data.local.UserMapEntity
 import com.example.data.local.UserPreferencesStore
@@ -52,6 +54,7 @@ class EasyAreaRepository(context: Context) {
     private val userMapDao = db.userMapDao()
     private val prefsStore = UserPreferencesStore(appContext)
     val imageStorage = MapImageStorage(appContext)
+    val overlayStorage = MapOverlayStorage(appContext)
     private val remoteSync = FirestoreSyncRepository(appContext)
 
     private val json = Json { ignoreUnknownKeys = true }
@@ -62,6 +65,8 @@ class EasyAreaRepository(context: Context) {
     val syncStatus: StateFlow<CloudSyncStatus> = _syncStatus.asStateFlow()
 
     val preferencesFlow: Flow<UserPreferencesModel> = prefsStore.preferencesFlow
+
+    val mapOverlayStateFlow: Flow<MapOverlayWorkspaceState> = prefsStore.mapOverlayStateFlow
 
     val measurementsFlow: Flow<List<SavedMeasurementModel>> =
         measurementDao.observeAll().map { entities ->
@@ -321,6 +326,10 @@ class EasyAreaRepository(context: Context) {
     suspend fun updateMapType(mapType: MapLayerType) {
         prefsStore.setMapType(mapType)
         pushPreferencesIfSignedIn()
+    }
+
+    suspend fun saveMapOverlayState(state: MapOverlayWorkspaceState) {
+        prefsStore.saveMapOverlayState(state)
     }
 
     private suspend fun pushPreferencesIfSignedIn() {
