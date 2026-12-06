@@ -103,6 +103,7 @@ import com.example.data.UserMapModel
 import com.example.data.local.MapImageStorage
 import com.example.domain.AreaUnit
 import com.example.domain.GeoMath
+import com.example.domain.GeoOverlayMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
 import com.example.domain.SplitPlanarPart
@@ -188,6 +189,7 @@ fun ImageWorkspaceScreen(
     onUndo: () -> Unit,
     onClear: () -> Unit,
     onAddLayer: () -> Unit,
+    onEditLayer: (PolygonLayer, String, String) -> Unit,
     onSelectLayer: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
     onSaveMeasurement: (String) -> Unit,
@@ -498,6 +500,20 @@ fun ImageWorkspaceScreen(
                         EdgeDistanceBadge(
                             midpoint = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f),
                             text = "${UnitRegistry.formatValue(ft, 1)} ft",
+                            textColor = labelColor.color,
+                        )
+                    }
+                }
+
+                // Polygon Plot / Daag Name Badges at centroids
+                state.savedLayers.filter { it.points.size >= 3 }.forEach { layer ->
+                    val centroid = GeoOverlayMath.polygonCentroid(layer.points) ?: return@forEach
+                    val screenCenter = imageToScreen(PlanarPoint(centroid.a, centroid.b))
+                    val badge = layer.shortBadgeLabel()
+                    if (badge.isNotBlank()) {
+                        EdgeDistanceBadge(
+                            midpoint = screenCenter,
+                            text = badge,
                             textColor = labelColor.color,
                         )
                     }
@@ -947,6 +963,7 @@ fun ImageWorkspaceScreen(
             onDeleteLayer = onDeleteLayer,
             onAddCurrentAsLayer = onAddLayer,
             onDismiss = { showLayersSheet = false },
+            onEditLayer = onEditLayer,
         )
     }
 

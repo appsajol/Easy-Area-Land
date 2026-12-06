@@ -1,12 +1,15 @@
 package com.example
 
 import com.example.data.GeoRefControlPoint
+import com.example.data.MapGroundOverlayModel
 import com.example.data.MeasurementMode
 import com.example.data.MeasurementPoint
 import com.example.data.PolygonLayer
 import com.example.domain.GeoMath
+import com.example.domain.GeoOverlayMath
 import com.example.domain.GeoPoint
 import com.example.domain.GeoReferencingMath
+import com.example.domain.KmlKmzCodec
 import com.example.domain.NmeaParser
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
@@ -181,5 +184,76 @@ class MeasurementMathTest {
         val fromKml = SurveyFileCodec.importGeoLayers(kml, "plot.kml").getOrThrow()
         assertEquals(1, fromKml.size)
         assertEquals(3, fromKml.first().points.size)
+    }
+
+    @Test
+    fun geoOverlayMath_preservesAspectAndLatLonBoxConversion() {
+        val overlay = MapGroundOverlayModel(
+            id = "ov_1",
+            name = "Joyra Sheet",
+            imagePath = "/tmp/joyra.jpg",
+            centerLat = 23.81,
+            centerLng = 90.41,
+            latSpanDeg = 0.004,
+            lngSpanDeg = 0.006,
+            rotationDeg = 18.5f,
+            imageWidthPx = 1200,
+            imageHeightPx = 800,
+        )
+        val corners = GeoOverlayMath.computeCorners(overlay).asList()
+        assertEquals(4, corners.size)
+
+        val box = GeoOverlayMath.toLatLonBox(overlay)
+        assertEquals(-18.5, box.kmlRotationDeg, 1e-3)
+        val (center, spans, rot) = GeoOverlayMath.fromLatLonBox(
+            north = box.north,
+            south = box.south,
+            east = box.east,
+            west = box.west,
+            kmlRotationDeg = box.kmlRotationDeg,
+        )
+        assertEquals(overlay.centerLat, center.latitude, 1e-6)
+        assertEquals(overlay.centerLng, center.longitude, 1e-6)
+        assertEquals(overlay.latSpanDeg, spans.first, 1e-6)
+        assertEquals(overlay.lngSpanDeg, spans.second, 1e-6)
+        assertEquals(overlay.rotationDeg, rot, 1e-3f)
+    }
+
+    @Test
+    fun kmlKmzCodec_extractsDaagAndParsesGroundOverlayAndPlacemarks() {
+        assertEquals("412", KmlKmzCodec.extractDaagNumber("Daag 412"))
+        assertEquals("CS-105", KmlKmzCodec.extractDaagNumber("Plot: CS-105"))
+
+        val overlay = MapGroundOverlayModel(
+            id = "ov_2",
+            name = "Mouza Sheet",
+            imagePath = "/tmp/mouza.jpg",
+            centerLat = 23.8103,
+            centerLng = 90.4125,
+            latSpanDeg = 0.003,
+            lngSpanDeg = 0.004,
+            rotationDeg = -12f,
+        )
+        val layer = PolygonLayer(
+            id = "l_1",
+            name = "South Field",
+            daagNumber = "412",
+            colorHex = "#4F46E5",
+            areaSqMeters = 809.37,
+            perimeterMeters = 120.0,
+            points = listOf(
+                MeasurementPoint(23.8100, 90.4100),
+                MeasurementPoint(23.8100, 90.4105),
+                MeasurementPoint(23.8105, 90.4105),
+            ),
+        )
+        val kmlXml = KmlKmzCodec.buildKmlXml(overlay, "files/mouza.jpg", listOf(layer))
+        val parsed = KmlKmzCodec.parseKml(kmlXml.toByteArray())
+        assertEquals(1, parsed.groundOverlays.size)
+        assertEquals("files/mouza.jpg", parsed.groundOverlays.first().href)
+        assertEquals(12.0, parsed.groundOverlays.first().kmlRotationDeg, 1e-2)
+        assertEquals(1, parsed.placemarks.size)
+        assertEquals("412", parsed.placemarks.first().daagNumber)
+        assertEquals(3, parsed.placemarks.first().points.size)
     }
 }
