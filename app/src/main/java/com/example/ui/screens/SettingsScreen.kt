@@ -1,5 +1,8 @@
 package com.example.ui.screens
 
+import android.net.Uri
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -31,7 +34,10 @@ import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudOff
 import androidx.compose.material.icons.rounded.CloudSync
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.FolderZip
 import androidx.compose.material.icons.rounded.Person
+import androidx.compose.material.icons.rounded.Restore
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -100,6 +106,8 @@ fun SettingsScreen(
     onAddCustomUnit: (name: String, symbol: String, factorSqMeters: Double) -> Unit,
     onDeleteCustomUnit: (String) -> Unit,
     onManualSyncClick: () -> Unit,
+    onExportBackupZip: (Uri) -> Unit,
+    onImportBackupZip: (Uri) -> Unit,
     onBeforeSignOut: () -> Unit,
     onMessage: (String) -> Unit,
 ) {
@@ -107,6 +115,19 @@ fun SettingsScreen(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
     var isSigningIn by remember { mutableStateOf(false) }
+
+    val exportZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/zip"),
+        onResult = { uri ->
+            if (uri != null) onExportBackupZip(uri)
+        }
+    )
+    val importZipLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) onImportBackupZip(uri)
+        }
+    )
 
     var unitName by remember { mutableStateOf("") }
     var unitSymbol by remember { mutableStateOf("") }
@@ -587,6 +608,61 @@ fun SettingsScreen(
                                 )
                             }
                         }
+                    }
+                }
+            }
+        }
+
+        Spacer(Modifier.height(14.dp))
+
+        // 5. Offline Local ZIP Backup & Restore Card
+        Card(
+            shape = RoundedCornerShape(16.dp),
+            colors = CardDefaults.cardColors(containerColor = SurfaceWhite),
+            border = BorderStroke(1.dp, SlateBorder),
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Column(modifier = Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Rounded.FolderZip, contentDescription = null, tint = IndigoPrimary)
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = "Local ZIP Backup & Restore",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = SlateInk900,
+                    )
+                }
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = "Back up all saved logs, custom units, settings, and uploaded Mouza maps to a single ZIP file without requiring login.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SlateInk500,
+                )
+                Spacer(Modifier.height(12.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                ) {
+                    Button(
+                        onClick = { exportZipLauncher.launch("EasyArea_Backup_${System.currentTimeMillis() / 1000}.zip") },
+                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("export_zip_backup_button"),
+                    ) {
+                        Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Export ZIP")
+                    }
+                    OutlinedButton(
+                        onClick = { importZipLauncher.launch(arrayOf("application/zip", "*/*")) },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("import_zip_backup_button"),
+                    ) {
+                        Icon(Icons.Rounded.Restore, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Restore ZIP")
                     }
                 }
             }

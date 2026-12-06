@@ -46,6 +46,13 @@ sealed interface CloudSyncStatus {
     data class SyncError(val message: String) : CloudSyncStatus
 }
 
+data class LocalBackupSnapshot(
+    val measurements: List<SavedMeasurementModel>,
+    val customUnits: List<CustomUnitModel>,
+    val userMaps: List<UserMapModel>,
+    val preferences: UserPreferencesModel,
+)
+
 class EasyAreaRepository(context: Context) {
     private val appContext = context.applicationContext
     private val db = AppDatabase.getInstance(appContext)
@@ -341,6 +348,34 @@ class EasyAreaRepository(context: Context) {
     suspend fun syncCurrentPreferences(prefs: UserPreferencesModel) {
         if (GoogleAuthManager.currentUserOrNull() != null) {
             remoteSync.savePreferences(prefs)
+        }
+    }
+
+    suspend fun exportLocalSnapshot(): LocalBackupSnapshot = LocalBackupSnapshot(
+        measurements = measurementDao.getAllOnce().map { it.toDomain() },
+        customUnits = customUnitDao.getAllOnce().map { it.toDomain() },
+        userMaps = userMapDao.getAllOnce().map { it.toDomain() },
+        preferences = prefsStore.preferencesFlow.first(),
+    )
+
+    suspend fun importLocalSnapshot(
+        measurements: List<SavedMeasurementModel>,
+        customUnits: List<CustomUnitModel>,
+        userMaps: List<UserMapModel>,
+        preferences: UserPreferencesModel,
+    ) {
+        if (measurements.isNotEmpty()) {
+            measurementDao.upsertAll(measurements.map { it.toEntity(synced = false) })
+        }
+        if (customUnits.isNotEmpty()) {
+            customUnitDao.upsertAll(customUnits.map { it.toEntity() })
+        }
+        userMaps.forEach { map ->
+            userMapDao.upsert(map.toEntity())
+        }
+        prefsStore.applyAll(preferences)
+        if (GoogleAuthManager.currentUserOrNull() != null) {
+            pushAllLocalToCloud()
         }
     }
 

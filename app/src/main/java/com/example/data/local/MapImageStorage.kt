@@ -130,6 +130,15 @@ class MapImageStorage(private val context: Context) {
             }.getOrNull()
         }
 
+    suspend fun restoreBytesToFile(mapId: String, bytes: ByteArray): String? =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val outFile = File(mapsDir, "$mapId.jpg")
+                FileOutputStream(outFile).use { it.write(bytes) }
+                outFile.absolutePath
+            }.getOrNull()
+        }
+
     suspend fun encodeLocalFileToBase64(path: String): String? = withContext(Dispatchers.IO) {
         runCatching {
             val file = File(path)

@@ -27,9 +27,12 @@ enum class LabelColorOption(val label: String, val color: Color) {
     }
 }
 
-enum class MapLayerType(val label: String) {
-    STANDARD("Standard"),
-    SATELLITE("Satellite");
+enum class MapLayerType(val label: String, val attribution: String) {
+    STANDARD("OSM Street", "© OpenStreetMap contributors"),
+    SATELLITE("Esri Satellite", "© Esri World Imagery"),
+    ESRI_TRANSPORT("Esri Transport", "© Esri Imagery & Transportation"),
+    CARTO_VOYAGER("Carto Voyager", "© CartoDB • © OpenStreetMap"),
+    OPEN_TOPO("OpenTopoMap", "© OpenTopoMap (CC-BY-SA)");
 
     companion object {
         fun fromRaw(raw: String?): MapLayerType =
@@ -113,4 +116,32 @@ data class UserPreferencesModel(
     val preferredUnitId: String = "shotok",
     val labelColor: LabelColorOption = LabelColorOption.WHITE,
     val mapType: MapLayerType = MapLayerType.SATELLITE,
+)
+
+@Serializable
+data class GeoRefControlPoint(
+    val pixelX: Double,
+    val pixelY: Double,
+    val latitude: Double,
+    val longitude: Double,
+)
+
+data class GnssFixInfo(
+    val latitude: Double,
+    val longitude: Double,
+    val accuracyMeters: Float = 0f,
+    val hdop: Float? = null,
+    val satellites: Int = 0,
+    val sourceLabel: String = "Phone GPS",
+    val fixQualityLabel: String = "GPS",
+    val timestampMillis: Long = System.currentTimeMillis(),
+)
+
+data class WalkMeasureConfig(
+    val isWalking: Boolean = false,
+    val maxAccuracyMeters: Float = 10f,
+    val minStepMeters: Double = 3.0,
+    val autoDropEnabled: Boolean = true,
+    val useExternalRtk: Boolean = false,
+    val connectedDeviceName: String? = null,
 )

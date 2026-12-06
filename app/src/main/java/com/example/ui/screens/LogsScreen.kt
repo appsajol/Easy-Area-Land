@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
@@ -28,9 +30,11 @@ import androidx.compose.material.icons.outlined.CloudOff
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Map
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.ShapeLine
 import androidx.compose.material3.Button
@@ -61,10 +65,15 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
 import com.example.data.MeasurementMode
+import com.example.data.PolygonLayer
 import com.example.data.SavedMeasurementModel
 import com.example.domain.AreaUnit
+import com.example.domain.SurveyFileCodec
 import com.example.domain.UnitRegistry
+import com.example.ui.components.ExportReportSheet
 import com.example.ui.theme.DaylightScreenBrush
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoPrimary
@@ -78,6 +87,9 @@ import com.example.ui.theme.SlateInk900
 import com.example.ui.theme.SlateSurfaceVariant
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.TabularReadoutStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -88,10 +100,33 @@ fun LogsScreen(
     allAreaUnits: List<AreaUnit>,
     preferredUnitId: String,
     onViewDetails: (SavedMeasurementModel) -> Unit,
+    onImportGeoLayers: (List<PolygonLayer>) -> Unit,
     onDeleteMeasurement: (String) -> Unit,
+    onMessage: (String) -> Unit,
 ) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     var modeFilter by remember { mutableStateOf<MeasurementMode?>(null) }
     var searchQuery by remember { mutableStateOf("") }
+    var exportingMeasurement by remember { mutableStateOf<SavedMeasurementModel?>(null) }
+
+    val importLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val content = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        }.getOrDefault("")
+                    }
+                    SurveyFileCodec.importGeoLayers(content, uri.lastPathSegment.orEmpty())
+                        .onSuccess { layers -> onImportGeoLayers(layers) }
+                        .onFailure { onMessage(it.localizedMessage ?: "Failed to import GIS file") }
+                }
+            }
+        }
+    )
 
     val filtered = remember(measurements, modeFilter, searchQuery) {
         val q = searchQuery.trim()
@@ -116,16 +151,33 @@ fun LogsScreen(
             .background(DaylightScreenBrush)
             .padding(horizontal = 16.dp, vertical = 14.dp),
     ) {
-        Text(
-            text = "Saved Measurement Logs",
-            style = MaterialTheme.typography.headlineSmall,
-            color = SlateInk900,
-        )
-        Text(
-            text = "Restore saved plots back into Map or Mouza canvas anytime",
-            style = MaterialTheme.typography.bodyMedium,
-            color = SlateInk500,
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = "Saved Measurement Logs",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = SlateInk900,
+                )
+                Text(
+                    text = "Restore plots, export PDF reports, or import GIS files",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SlateInk500,
+                )
+            }
+            OutlinedButton(
+                onClick = { importLauncher.launch(arrayOf("*/*")) },
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                modifier = Modifier.testTag("logs_import_gis_button"),
+            ) {
+                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
+                Spacer(Modifier.width(4.dp))
+                Text("Import", maxLines = 1)
+            }
+        }
 
         Spacer(Modifier.height(12.dp))
 
@@ -393,16 +445,28 @@ fun LogsScreen(
                                     )
                                 }
 
-                                if (item.mode != MeasurementMode.SHAPE) {
-                                    Button(
-                                        onClick = { onViewDetails(item) },
-                                        colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
-                                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
-                                        modifier = Modifier.testTag("view_details_${item.id}"),
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    OutlinedButton(
+                                        onClick = { exportingMeasurement = item },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.testTag("export_log_${item.id}"),
                                     ) {
-                                        Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
-                                        Spacer(Modifier.width(6.dp))
-                                        Text("View Details")
+                                        Icon(Icons.Rounded.PictureAsPdf, contentDescription = "Export PDF or CAD", modifier = Modifier.size(16.dp))
+                                        Spacer(Modifier.width(4.dp))
+                                        Text("PDF/CAD")
+                                    }
+
+                                    if (item.mode != MeasurementMode.SHAPE) {
+                                        Button(
+                                            onClick = { onViewDetails(item) },
+                                            colors = ButtonDefaults.buttonColors(containerColor = IndigoPrimary),
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                            modifier = Modifier.testTag("view_details_${item.id}"),
+                                        ) {
+                                            Icon(Icons.AutoMirrored.Rounded.OpenInNew, contentDescription = null, modifier = Modifier.size(16.dp))
+                                            Spacer(Modifier.width(4.dp))
+                                            Text("Open")
+                                        }
                                     }
                                 }
                             }
@@ -469,5 +533,21 @@ fun LogsScreen(
                 }
             }
         }
+    }
+
+    val targetLog = exportingMeasurement
+    if (targetLog != null) {
+        val logUnit = remember(targetLog, customUnits) {
+            UnitRegistry.findAreaUnit(targetLog.preferredUnitId.ifBlank { preferredUnitId }, customUnits)
+        }
+        ExportReportSheet(
+            defaultTitle = targetLog.title,
+            mode = targetLog.mode,
+            layers = targetLog.layers,
+            areaUnit = logUnit,
+            pixelsPerFoot = targetLog.calibrationPxPerFoot,
+            onMessage = onMessage,
+            onDismiss = { exportingMeasurement = null },
+        )
     }
 }

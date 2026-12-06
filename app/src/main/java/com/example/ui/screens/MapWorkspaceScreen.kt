@@ -3,22 +3,20 @@ package com.example.ui.screens
 import android.Manifest
 import android.annotation.SuppressLint
 import android.content.Context
-import android.content.Intent
 import android.content.pm.PackageManager
-import android.graphics.Bitmap
 import android.graphics.Paint
 import android.graphics.Point
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.location.Geocoder
 import android.location.LocationManager
-import android.net.Uri
 import android.os.Build
+import android.os.Looper
 import androidx.activity.compose.rememberLauncherForActivityResult
-import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,23 +24,29 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.OpenInNew
-import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.DirectionsWalk
+import androidx.compose.material.icons.rounded.DocumentScanner
+import androidx.compose.material.icons.rounded.Explore
+import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MyLocation
+import androidx.compose.material.icons.rounded.PictureAsPdf
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -56,8 +60,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
-import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -76,33 +81,34 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
-import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.BuildConfig
-import com.example.data.KmlGeometryType
+import com.example.data.GnssFixInfo
 import com.example.data.LabelColorOption
-import com.example.data.MapGroundOverlayModel
 import com.example.data.MapLayerType
-import com.example.data.UserMapModel
-import com.example.data.local.MapOverlayStorage
+import com.example.data.MeasurementMode
+import com.example.data.MeasurementPoint
+import com.example.data.PolygonLayer
+import com.example.data.WalkMeasureConfig
+import com.example.data.bluetooth.BluetoothNmeaClient
+import com.example.data.bluetooth.BtStreamEvent
 import com.example.domain.AreaUnit
 import com.example.domain.GeoMath
-import com.example.domain.GeoOverlayMath
 import com.example.domain.GeoPoint
+import com.example.domain.SplitGeoPart
+import com.example.domain.SurveyFileCodec
 import com.example.domain.UnitRegistry
 import com.example.ui.MapSessionState
-import com.example.ui.components.DaagLayerDialog
+import com.example.ui.components.ExportReportSheet
 import com.example.ui.components.FloatingMeasurementHud
-import com.example.ui.components.GeoImageOverlay
 import com.example.ui.components.LayersSheet
-import com.example.ui.components.MapOverlayAdjustCard
-import com.example.ui.components.MapOverlayManagerSheet
+import com.example.ui.components.OcrScannerSheet
+import com.example.ui.components.OfflineMapManagerSheet
+import com.example.ui.components.PlotSplitSheet
 import com.example.ui.components.SaveMeasurementDialog
-import com.example.ui.theme.CyanAccent
-import com.example.ui.theme.EmeraldSoft
-import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.components.WalkGnssPanel
 import com.example.ui.theme.IndigoPrimary
 import com.example.ui.theme.IndigoSoft
 import com.example.ui.theme.SlateBorder
@@ -110,8 +116,13 @@ import com.example.ui.theme.SlateInk600
 import com.example.ui.theme.SlateInk900
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.TabularReadoutStyle
+import com.google.android.gms.location.LocationCallback
+import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
+import com.google.android.gms.location.Priority
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
@@ -129,6 +140,7 @@ import org.osmdroid.views.CustomZoomButtonsController
 import org.osmdroid.views.MapView
 import org.osmdroid.views.overlay.MapEventsOverlay
 import org.osmdroid.views.overlay.TilesOverlay
+import org.osmdroid.views.overlay.gestures.RotationGestureOverlay
 import org.osmdroid.views.overlay.mylocation.GpsMyLocationProvider
 import org.osmdroid.views.overlay.mylocation.MyLocationNewOverlay
 import java.io.File
@@ -137,6 +149,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Locale
 import kotlin.coroutines.resume
+import kotlin.math.abs
 import kotlin.math.roundToInt
 import org.osmdroid.util.GeoPoint as OsmGeoPoint
 import org.osmdroid.views.overlay.Marker as OsmMarker
@@ -178,13 +191,13 @@ private val EsriReferenceLabelsSource: OnlineTileSourceBase = object : OnlineTil
     }
 }
 
-private val EsriWorldTransportationSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
+private val EsriTransportationSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
     "EsriWorldTransportation",
     1,
     19,
     256,
     "",
-    arrayOf("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/"),
+    arrayOf("https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Transportation/MapServer/tile/"),
 ) {
     override fun getTileURLString(pMapTileIndex: Long): String {
         val z = MapTileIndex.getZoom(pMapTileIndex)
@@ -194,16 +207,36 @@ private val EsriWorldTransportationSource: OnlineTileSourceBase = object : Onlin
     }
 }
 
-private val CartoVoyagerLabelsSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
-    "CartoVoyagerLabels",
+private val CartoVoyagerSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
+    "CartoVoyager",
     1,
-    20,
+    19,
     256,
     ".png",
     arrayOf(
-        "https://a.basemaps.cartocdn.com/rastertiles/voyager_only_labels/",
-        "https://b.basemaps.cartocdn.com/rastertiles/voyager_only_labels/",
-        "https://c.basemaps.cartocdn.com/rastertiles/voyager_only_labels/",
+        "https://a.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://b.basemaps.cartocdn.com/rastertiles/voyager/",
+        "https://c.basemaps.cartocdn.com/rastertiles/voyager/",
+    ),
+) {
+    override fun getTileURLString(pMapTileIndex: Long): String {
+        val z = MapTileIndex.getZoom(pMapTileIndex)
+        val x = MapTileIndex.getX(pMapTileIndex)
+        val y = MapTileIndex.getY(pMapTileIndex)
+        return "${baseUrl}$z/$x/$y.png"
+    }
+}
+
+private val OpenTopoMapSource: OnlineTileSourceBase = object : OnlineTileSourceBase(
+    "OpenTopoMap",
+    1,
+    17,
+    256,
+    ".png",
+    arrayOf(
+        "https://a.tile.opentopomap.org/",
+        "https://b.tile.opentopomap.org/",
+        "https://c.tile.opentopomap.org/",
     ),
 ) {
     override fun getTileURLString(pMapTileIndex: Long): String {
@@ -218,10 +251,8 @@ private val CartoVoyagerLabelsSource: OnlineTileSourceBase = object : OnlineTile
 fun MapWorkspaceScreen(
     state: MapSessionState,
     allAreaUnits: List<AreaUnit>,
-    galleryMaps: List<UserMapModel>,
     labelColor: LabelColorOption,
     mapLayerType: MapLayerType,
-    overlayStorage: MapOverlayStorage,
     onSelectAreaUnit: (String) -> Unit,
     onSelectSecondaryUnit: (String) -> Unit,
     onToggleMark: () -> Unit,
@@ -230,29 +261,17 @@ fun MapWorkspaceScreen(
     onSetSearching: (Boolean) -> Unit,
     onMoveCamera: (Double, Double, Float) -> Unit,
     onCameraIdle: (Double, Double, Float) -> Unit,
-    onToggleMapType: () -> Unit,
+    onSelectMapType: (MapLayerType) -> Unit,
     onAddPoint: (GeoPoint) -> Unit,
     onMovePoint: (Int, GeoPoint) -> Unit,
     onUndo: () -> Unit,
     onClear: () -> Unit,
-    onAddLayer: (String, String) -> Unit,
-    onEditLayer: (String, String, String) -> Unit,
+    onAddLayer: () -> Unit,
     onSelectLayer: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
+    onApplySplitParts: (List<SplitGeoPart>) -> Unit,
+    onImportGeoLayers: (List<PolygonLayer>) -> Unit,
     onSaveMeasurement: (String) -> Unit,
-    onImportImageOverlay: (Uri) -> Unit,
-    onImportKmlKmz: (Uri) -> Unit,
-    onOverlayGalleryMap: (UserMapModel) -> Unit,
-    onSelectOverlay: (String) -> Unit,
-    onUpdateOverlayTransform: (MapGroundOverlayModel, Boolean) -> Unit,
-    onToggleOverlayLock: (String) -> Unit,
-    onSetOverlayAdjustOpen: (Boolean) -> Unit,
-    onFitOverlayToView: () -> Unit,
-    onScaleOverlayBy: (Double) -> Unit,
-    onRemoveOverlay: (String) -> Unit,
-    onConvertKmlToDaagLayers: () -> Unit,
-    onClearKmlPlacemarks: () -> Unit,
-    onExportKmz: ((File) -> Unit) -> Unit,
     onMessage: (String) -> Unit,
 ) {
     val context = LocalContext.current
@@ -311,51 +330,14 @@ fun MapWorkspaceScreen(
         }
     )
 
-    val imageOverlayPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia(),
-        onResult = { uri ->
-            if (uri != null) onImportImageOverlay(uri)
-        }
-    )
-
-    val kmlKmzPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument(),
-        onResult = { uri ->
-            if (uri != null) onImportKmlKmz(uri)
-        }
-    )
-
-    fun shareExportedKmzFile(file: File) {
-        runCatching {
-            val uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                file,
-            )
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/vnd.google-earth.kmz"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, file.name)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-            context.startActivity(Intent.createChooser(shareIntent, "Share KMZ Overlay"))
-        }.onFailure { err ->
-            onMessage(err.localizedMessage ?: "Exported to ${file.name}")
-        }
-    }
-
-    val isOverlayEditingNow = state.activeOverlay?.let { !it.isLocked && state.isOverlayAdjustOpen } == true
     val latestIsMarkEnabled by rememberUpdatedState(state.isMarkEnabled)
-    val latestIsOverlayEditing by rememberUpdatedState(isOverlayEditingNow)
     val latestOnAddPoint by rememberUpdatedState(onAddPoint)
     val latestOnMovePoint by rememberUpdatedState(onMovePoint)
     val latestOnSelectLayer by rememberUpdatedState(onSelectLayer)
     val latestOnCameraIdle by rememberUpdatedState(onCameraIdle)
-    val latestOnUpdateOverlay by rememberUpdatedState(onUpdateOverlayTransform)
 
     var projectionTick by remember { mutableIntStateOf(0) }
     var isDraggingMarker by remember { mutableStateOf(false) }
-    var showHybridRoads by remember { mutableStateOf(true) }
 
     val pinDrawable = remember(context) { createCornerPinDrawable(context) }
     val satelliteLabelsOverlay = remember(context) {
@@ -365,20 +347,15 @@ fun MapWorkspaceScreen(
             loadingLineColor = android.graphics.Color.TRANSPARENT
         }
     }
-    val satelliteTransportationOverlay = remember(context) {
-        val provider = MapTileProviderBasic(context, EsriWorldTransportationSource)
+    val esriTransportOverlay = remember(context) {
+        val provider = MapTileProviderBasic(context, EsriTransportationSource)
         TilesOverlay(provider, context).apply {
             loadingBackgroundColor = android.graphics.Color.TRANSPARENT
             loadingLineColor = android.graphics.Color.TRANSPARENT
         }
     }
-    val cartoLocalLabelsOverlay = remember(context) {
-        val provider = MapTileProviderBasic(context, CartoVoyagerLabelsSource)
-        TilesOverlay(provider, context).apply {
-            loadingBackgroundColor = android.graphics.Color.TRANSPARENT
-            loadingLineColor = android.graphics.Color.TRANSPARENT
-        }
-    }
+
+    var mapOrientationDeg by remember { mutableFloatStateOf(0f) }
 
     val mapView = remember(context) {
         MapView(context).apply {
@@ -394,6 +371,7 @@ fun MapWorkspaceScreen(
             addMapListener(object : MapListener {
                 override fun onScroll(event: ScrollEvent?): Boolean {
                     projectionTick++
+                    mapOrientationDeg = mapOrientation
                     val center = mapCenter
                     latestOnCameraIdle(center.latitude, center.longitude, zoomLevelDouble.toFloat())
                     return false
@@ -401,12 +379,17 @@ fun MapWorkspaceScreen(
 
                 override fun onZoom(event: ZoomEvent?): Boolean {
                     projectionTick++
+                    mapOrientationDeg = mapOrientation
                     val center = mapCenter
                     latestOnCameraIdle(center.latitude, center.longitude, zoomLevelDouble.toFloat())
                     return false
                 }
             })
         }
+    }
+
+    val rotationGestureOverlay = remember(mapView) {
+        RotationGestureOverlay(mapView).apply { isEnabled = true }
     }
 
     val myLocationOverlay = remember(mapView, context) {
@@ -416,7 +399,7 @@ fun MapWorkspaceScreen(
     val tapEventsOverlay = remember {
         MapEventsOverlay(object : MapEventsReceiver {
             override fun singleTapConfirmedHelper(p: OsmGeoPoint): Boolean {
-                if (latestIsMarkEnabled && !latestIsOverlayEditing) {
+                if (latestIsMarkEnabled) {
                     latestOnAddPoint(GeoPoint(p.latitude, p.longitude))
                     return true
                 }
@@ -425,27 +408,6 @@ fun MapWorkspaceScreen(
 
             override fun longPressHelper(p: OsmGeoPoint): Boolean = false
         })
-    }
-
-    val overlayBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
-    val geoImageOverlayCache = remember { mutableMapOf<String, GeoImageOverlay>() }
-
-    LaunchedEffect(state.groundOverlays) {
-        val currentIds = state.groundOverlays.map { it.id }.toSet()
-        overlayBitmaps.keys.filter { it !in currentIds }.forEach { removedId ->
-            overlayBitmaps.remove(removedId)
-        }
-        geoImageOverlayCache.keys.filter { it !in currentIds }.forEach { removedId ->
-            geoImageOverlayCache.remove(removedId)
-        }
-        state.groundOverlays.forEach { ov ->
-            if (!overlayBitmaps.containsKey(ov.id)) {
-                val bmp = overlayStorage.loadOverlayBitmap(ov.imagePath)
-                if (bmp != null) {
-                    overlayBitmaps[ov.id] = bmp
-                }
-            }
-        }
     }
 
     // Manage MapView lifecycle cleanly
@@ -466,15 +428,14 @@ fun MapWorkspaceScreen(
         }
     }
 
-    // Switch free Street (OSM) vs Satellite (Esri World Imagery + Labels)
+    // Switch across all 5 free GIS tile sources
     LaunchedEffect(mapLayerType) {
         when (mapLayerType) {
-            MapLayerType.STANDARD -> {
-                mapView.setTileSource(TileSourceFactory.MAPNIK)
-            }
-            MapLayerType.SATELLITE -> {
-                mapView.setTileSource(EsriWorldImagerySource)
-            }
+            MapLayerType.STANDARD -> mapView.setTileSource(TileSourceFactory.MAPNIK)
+            MapLayerType.SATELLITE -> mapView.setTileSource(EsriWorldImagerySource)
+            MapLayerType.ESRI_TRANSPORT -> mapView.setTileSource(EsriWorldImagerySource)
+            MapLayerType.CARTO_VOYAGER -> mapView.setTileSource(CartoVoyagerSource)
+            MapLayerType.OPEN_TOPO -> mapView.setTileSource(OpenTopoMapSource)
         }
         mapView.minZoomLevel = MIN_MAP_ZOOM
         mapView.maxZoomLevel = MAX_MAP_FORCE_ZOOM
@@ -502,92 +463,27 @@ fun MapWorkspaceScreen(
         }
     }
 
-    // Rebuild OSMDroid vector & ground overlays when geometry, overlays, or tile mode changes (skip full rebuild mid-drag)
+    // Rebuild OSMDroid vector overlays when geometry, layers, or tile mode changes (skip full rebuild mid-drag)
     LaunchedEffect(
         state.savedLayers,
         state.activePoints,
         state.highlightedLayerId,
-        state.groundOverlays,
-        state.activeOverlayId,
-        state.isOverlayAdjustOpen,
-        state.kmlPlacemarks,
-        overlayBitmaps.size,
         mapLayerType,
-        showHybridRoads,
         hasLocationPermission,
         isDraggingMarker,
     ) {
-        if (isDraggingMarker || geoImageOverlayCache.values.any { it.isActivelyDragging() }) {
-            return@LaunchedEffect
-        }
+        if (isDraggingMarker) return@LaunchedEffect
 
         val overlays = mapView.overlays
         overlays.clear()
 
-        if (mapLayerType == MapLayerType.SATELLITE) {
-            if (showHybridRoads) {
-                overlays.add(satelliteTransportationOverlay)
-                overlays.add(cartoLocalLabelsOverlay)
-            } else {
-                overlays.add(satelliteLabelsOverlay)
-            }
+        when (mapLayerType) {
+            MapLayerType.SATELLITE -> overlays.add(satelliteLabelsOverlay)
+            MapLayerType.ESRI_TRANSPORT -> overlays.add(esriTransportOverlay)
+            else -> Unit
         }
+        overlays.add(rotationGestureOverlay)
         overlays.add(tapEventsOverlay)
-
-        // Ground Image Overlays (JPG / Mouza / KMZ GroundOverlays)
-        state.groundOverlays.forEach { ov ->
-            val geoOverlay = geoImageOverlayCache.getOrPut(ov.id) {
-                GeoImageOverlay(
-                    context = context,
-                    initialModel = ov,
-                    onTransformPreview = { updated -> latestOnUpdateOverlay(updated, false) },
-                    onTransformCommit = { updated -> latestOnUpdateOverlay(updated, true) },
-                )
-            }
-            geoOverlay.overlayModel = ov
-            geoOverlay.bitmap = overlayBitmaps[ov.id]
-            geoOverlay.isInteractiveEdit = (ov.id == state.activeOverlayId) && state.isOverlayAdjustOpen && !ov.isLocked
-            overlays.add(geoOverlay)
-        }
-
-        // Imported KML / KMZ Placemarks
-        state.kmlPlacemarks.forEach { pm ->
-            val osmPts = pm.points.map { OsmGeoPoint(it.a, it.b) }
-            val pmColor = runCatching { Color(android.graphics.Color.parseColor(pm.colorHex)) }
-                .getOrDefault(CyanAccent)
-            when (pm.geometryType) {
-                KmlGeometryType.POLYGON -> if (osmPts.size >= 3) {
-                    overlays.add(
-                        OsmPolygon(mapView).apply {
-                            points = osmPts
-                            fillPaint.color = pmColor.copy(alpha = 0.16f).toArgb()
-                            outlinePaint.color = pmColor.toArgb()
-                            outlinePaint.strokeWidth = 4f
-                            title = pm.name
-                        }
-                    )
-                }
-                KmlGeometryType.POLYLINE -> if (osmPts.size >= 2) {
-                    overlays.add(
-                        OsmPolyline(mapView).apply {
-                            setPoints(osmPts)
-                            outlinePaint.color = pmColor.toArgb()
-                            outlinePaint.strokeWidth = 4.5f
-                            title = pm.name
-                        }
-                    )
-                }
-                KmlGeometryType.POINT -> if (osmPts.isNotEmpty()) {
-                    overlays.add(
-                        OsmMarker(mapView).apply {
-                            position = osmPts.first()
-                            title = pm.name
-                            setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                        }
-                    )
-                }
-            }
-        }
 
         // Saved Layers
         state.savedLayers.forEach { layer ->
@@ -708,8 +604,104 @@ fun MapWorkspaceScreen(
 
     var showLayersSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
-    var showOverlaySheet by remember { mutableStateOf(false) }
-    var showAddDaagDialog by remember { mutableStateOf(false) }
+    var saveDefaultTitle by remember { mutableStateOf("GPS Plot Survey") }
+    var showLayerPickerMenu by remember { mutableStateOf(false) }
+    var showWalkGnssPanel by remember { mutableStateOf(false) }
+    var showSplitSheet by remember { mutableStateOf(false) }
+    var showOfflineSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var showOcrSheet by remember { mutableStateOf(false) }
+
+    var walkConfig by remember { mutableStateOf(WalkMeasureConfig()) }
+    var latestGnssFix by remember { mutableStateOf<GnssFixInfo?>(null) }
+    var isAveragingCorner by remember { mutableStateOf(false) }
+    val averagingBuffer = remember { mutableStateListOf<GnssFixInfo>() }
+    var btStreamJob by remember { mutableStateOf<Job?>(null) }
+
+    val latestWalkConfig by rememberUpdatedState(walkConfig)
+    val latestActivePoints by rememberUpdatedState(state.activePoints)
+
+    fun processIncomingFix(fix: GnssFixInfo) {
+        latestGnssFix = fix
+        val cfg = latestWalkConfig
+        if (isAveragingCorner) {
+            averagingBuffer.add(fix)
+            if (averagingBuffer.size >= 5) {
+                val avgLat = averagingBuffer.map { it.latitude }.average()
+                val avgLng = averagingBuffer.map { it.longitude }.average()
+                averagingBuffer.clear()
+                isAveragingCorner = false
+                onAddPoint(GeoPoint(avgLat, avgLng))
+                onMoveCamera(avgLat, avgLng, mapView.zoomLevelDouble.toFloat().coerceAtLeast(18.5f))
+                onMessage("Averaged 5 GNSS fixes & pinned corner")
+            }
+            return
+        }
+        if (cfg.isWalking && cfg.autoDropEnabled && fix.accuracyMeters <= cfg.maxAccuracyMeters) {
+            val pt = GeoPoint(fix.latitude, fix.longitude)
+            val prev = latestActivePoints.lastOrNull()
+            if (prev == null || GeoMath.haversineDistanceMeters(prev, pt) >= cfg.minStepMeters) {
+                onAddPoint(pt)
+            }
+        }
+    }
+
+    // Stream FusedLocation updates while Walk panel or GNSS averaging is active
+    DisposableEffect(context, hasLocationPermission, walkConfig.isWalking, showWalkGnssPanel, walkConfig.useExternalRtk, isAveragingCorner) {
+        if (!hasLocationPermission || walkConfig.useExternalRtk || (!walkConfig.isWalking && !showWalkGnssPanel && !isAveragingCorner)) {
+            onDispose { }
+        } else {
+            val fused = LocationServices.getFusedLocationProviderClient(context)
+            val request = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 1200L)
+                .setMinUpdateIntervalMillis(800L)
+                .build()
+            val callback = object : LocationCallback() {
+                override fun onLocationResult(result: LocationResult) {
+                    val loc = result.lastLocation ?: return
+                    processIncomingFix(
+                        GnssFixInfo(
+                            latitude = loc.latitude,
+                            longitude = loc.longitude,
+                            accuracyMeters = loc.accuracy,
+                            sourceLabel = "Phone GPS",
+                            fixQualityLabel = if (loc.accuracy <= 6f) "High Accuracy" else "Standard GPS",
+                            timestampMillis = loc.time,
+                        )
+                    )
+                }
+            }
+            @SuppressLint("MissingPermission")
+            fun startFused() {
+                fused.requestLocationUpdates(request, callback, Looper.getMainLooper())
+            }
+            startFused()
+            onDispose {
+                fused.removeLocationUpdates(callback)
+            }
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose { btStreamJob?.cancel() }
+    }
+
+    val gisImportLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+        onResult = { uri ->
+            if (uri != null) {
+                scope.launch {
+                    val content = withContext(Dispatchers.IO) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }.orEmpty()
+                        }.getOrDefault("")
+                    }
+                    SurveyFileCodec.importGeoLayers(content, uri.lastPathSegment.orEmpty())
+                        .onSuccess { imported -> onImportGeoLayers(imported) }
+                        .onFailure { onMessage(it.localizedMessage ?: "Failed to import GIS file") }
+                }
+            }
+        }
+    )
 
     val customUnits = remember(allAreaUnits) { allAreaUnits.filter { it.isCustom } }
     val activeAreaUnit = remember(state.selectedAreaUnitId, customUnits) {
@@ -755,25 +747,9 @@ fun MapWorkspaceScreen(
                     )
                 }
             }
-
-            // Daag / Plot Number Badges at Polygon Centroids
-            state.savedLayers.forEach { layer ->
-                val centroid = GeoOverlayMath.polygonCentroid(layer.points)
-                if (centroid != null && layer.points.size >= 3) {
-                    projection.toPixels(OsmGeoPoint(centroid.a, centroid.b), reusablePoint)
-                    val areaText = UnitRegistry.formatCompact(
-                        UnitRegistry.convertAreaFromSqMeters(layer.areaSqMeters, activeAreaUnit)
-                    )
-                    PolygonLabelBadge(
-                        center = Offset(reusablePoint.x.toFloat(), reusablePoint.y.toFloat()),
-                        text = "${layer.shortBadgeLabel()} • $areaText ${activeAreaUnit.symbol}",
-                        isHighlighted = layer.id == state.highlightedLayerId,
-                    )
-                }
-            }
         }
 
-        // Top Floating 2-Tier HUD + Search Bar
+        // Top Floating 2-Tier HUD + Search Bar + Walk-GNSS Panel
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -796,15 +772,12 @@ fun MapWorkspaceScreen(
                 onSelectSecondaryUnit = onSelectSecondaryUnit,
                 onToggleMark = onToggleMark,
                 onSecondaryToolClick = onToggleSearch,
-                onSaveClick = { showSaveDialog = true },
-                onLayersClick = { showLayersSheet = true },
-                onAddLayerClick = {
-                    if (state.activePoints.size >= 3) {
-                        showAddDaagDialog = true
-                    } else {
-                        onAddLayer("", "")
-                    }
+                onSaveClick = {
+                    saveDefaultTitle = "GPS Plot Survey"
+                    showSaveDialog = true
                 },
+                onLayersClick = { showLayersSheet = true },
+                onAddLayerClick = onAddLayer,
                 onUndoClick = onUndo,
                 onClearClick = onClear,
             )
@@ -852,291 +825,296 @@ fun MapWorkspaceScreen(
                     )
                 }
             }
+
+            AnimatedVisibility(visible = showWalkGnssPanel) {
+                WalkGnssPanel(
+                    config = walkConfig,
+                    latestFix = latestGnssFix,
+                    averagingProgress = averagingBuffer.size,
+                    onToggleWalk = {
+                        if (!hasLocationPermission && !walkConfig.useExternalRtk) {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                )
+                            )
+                        } else {
+                            walkConfig = walkConfig.copy(isWalking = !walkConfig.isWalking)
+                        }
+                    },
+                    onUpdateMaxAccuracy = { acc -> walkConfig = walkConfig.copy(maxAccuracyMeters = acc) },
+                    onUpdateMinStep = { step -> walkConfig = walkConfig.copy(minStepMeters = step) },
+                    onAverageCornerClick = {
+                        if (!hasLocationPermission && !walkConfig.useExternalRtk) {
+                            locationPermissionLauncher.launch(
+                                arrayOf(
+                                    Manifest.permission.ACCESS_FINE_LOCATION,
+                                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                                )
+                            )
+                        } else {
+                            averagingBuffer.clear()
+                            isAveragingCorner = true
+                        }
+                    },
+                    onConnectBtDevice = { dev ->
+                        btStreamJob?.cancel()
+                        walkConfig = walkConfig.copy(useExternalRtk = true, connectedDeviceName = dev.name)
+                        btStreamJob = scope.launch {
+                            BluetoothNmeaClient.streamNmeaFixes(context, dev.address).collect { evt ->
+                                when (evt) {
+                                    is BtStreamEvent.Connected -> onMessage("RTK-GNSS connected: ${evt.deviceName}")
+                                    is BtStreamEvent.Fix -> processIncomingFix(
+                                        GnssFixInfo(
+                                            latitude = evt.fix.latitude,
+                                            longitude = evt.fix.longitude,
+                                            accuracyMeters = (evt.fix.hdop ?: 1f) * 0.5f,
+                                            hdop = evt.fix.hdop,
+                                            satellites = evt.fix.satellites,
+                                            sourceLabel = dev.name,
+                                            fixQualityLabel = evt.fix.fixQualityLabel,
+                                        )
+                                    )
+                                    is BtStreamEvent.Error -> {
+                                        onMessage(evt.message)
+                                        walkConfig = walkConfig.copy(useExternalRtk = false, connectedDeviceName = null)
+                                    }
+                                    BtStreamEvent.Disconnected -> {
+                                        walkConfig = walkConfig.copy(useExternalRtk = false, connectedDeviceName = null)
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    onDisconnectBt = {
+                        btStreamJob?.cancel()
+                        btStreamJob = null
+                        walkConfig = walkConfig.copy(useExternalRtk = false, connectedDeviceName = null)
+                        onMessage("Disconnected external Bluetooth GNSS")
+                    },
+                    onMessage = onMessage,
+                    modifier = Modifier.padding(top = 8.dp),
+                )
+            }
         }
 
-        // Bottom Controls Row + Expandable Overlay Adjust Card (never overlap each other)
+        // Bottom-Left Attribution & Pro Survey Quick Actions
         Column(
             modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+                .align(Alignment.BottomStart)
+                .padding(start = 12.dp, bottom = 12.dp, end = 88.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom,
+                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                // Bottom-Left Attribution + Quick Overlay Adjust Pill
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                    horizontalAlignment = Alignment.Start,
+                MapProActionChip(
+                    icon = Icons.Rounded.DirectionsWalk,
+                    label = if (walkConfig.isWalking) "Walking" else "Walk/GPS",
+                    active = showWalkGnssPanel || walkConfig.isWalking,
+                    testTag = "map_walk_chip",
+                    onClick = { showWalkGnssPanel = !showWalkGnssPanel },
+                )
+                MapProActionChip(
+                    icon = Icons.Rounded.ContentCut,
+                    label = "Split",
+                    active = showSplitSheet,
+                    testTag = "map_split_chip",
+                    onClick = { showSplitSheet = true },
+                )
+                MapProActionChip(
+                    icon = Icons.Rounded.CloudDownload,
+                    label = "Offline",
+                    active = showOfflineSheet,
+                    testTag = "map_offline_chip",
+                    onClick = { showOfflineSheet = true },
+                )
+                MapProActionChip(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    label = "PDF/CAD",
+                    active = showExportSheet,
+                    testTag = "map_export_chip",
+                    onClick = { showExportSheet = true },
+                )
+                MapProActionChip(
+                    icon = Icons.Rounded.FileUpload,
+                    label = "Import",
+                    active = false,
+                    testTag = "map_import_chip",
+                    onClick = { gisImportLauncher.launch(arrayOf("*/*")) },
+                )
+                MapProActionChip(
+                    icon = Icons.Rounded.DocumentScanner,
+                    label = "OCR",
+                    active = showOcrSheet,
+                    testTag = "map_ocr_chip",
+                    onClick = { showOcrSheet = true },
+                )
+            }
+
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = SurfaceWhite.copy(alpha = 0.88f),
+                border = BorderStroke(0.5.dp, SlateBorder),
+            ) {
+                Text(
+                    text = mapLayerType.attribution,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = SlateInk600,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                )
+            }
+        }
+
+        // Right-Side Map Controls: Layer Switcher Menu, Compass Reset, My Location GPS, Zoom +/-
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.End,
+        ) {
+            if (abs(mapOrientationDeg) > 1.5f) {
+                FilledTonalIconButton(
+                    onClick = {
+                        mapView.mapOrientation = 0f
+                        mapOrientationDeg = 0f
+                        mapView.invalidate()
+                        projectionTick++
+                    },
+                    colors = IconButtonDefaults.filledTonalIconButtonColors(
+                        containerColor = IndigoSoft,
+                        contentColor = IndigoPrimary,
+                    ),
+                    modifier = Modifier.testTag("map_compass_reset"),
                 ) {
-                    val activeOv = state.activeOverlay
-                    if (activeOv != null && !state.isOverlayAdjustOpen) {
-                        Surface(
-                            onClick = { onSetOverlayAdjustOpen(true) },
-                            shape = RoundedCornerShape(12.dp),
-                            color = if (activeOv.isLocked) EmeraldSoft else IndigoSoft,
-                            border = BorderStroke(
-                                1.dp,
-                                if (activeOv.isLocked) EmeraldSuccess else IndigoPrimary,
-                            ),
-                            shadowElevation = 4.dp,
-                            modifier = Modifier.testTag("reopen_overlay_adjust"),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Tune,
-                                    contentDescription = "Adjust overlay",
-                                    tint = if (activeOv.isLocked) EmeraldSuccess else IndigoPrimary,
-                                    modifier = Modifier.size(16.dp),
-                                )
-                                Spacer(Modifier.width(6.dp))
-                                Text(
-                                    text = if (activeOv.isLocked) "Overlay Locked" else "Adjust Overlay",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = SlateInk900,
-                                )
-                            }
-                        }
-                    }
+                    Icon(Icons.Rounded.Explore, contentDescription = "Reset north orientation")
+                }
+            }
 
-                    Surface(
-                        onClick = {
-                            runCatching {
-                                val gmmIntent = Intent(
-                                    Intent.ACTION_VIEW,
-                                    Uri.parse("geo:${state.cameraLat},${state.cameraLng}?z=${state.cameraZoom.roundToInt()}&q=${state.cameraLat},${state.cameraLng}"),
-                                )
-                                context.startActivity(gmmIntent)
-                            }.onFailure {
-                                onMessage("No maps app found to open location")
-                            }
-                        },
-                        shape = RoundedCornerShape(8.dp),
-                        color = SurfaceWhite.copy(alpha = 0.9f),
-                        border = BorderStroke(0.5.dp, SlateBorder),
+            Box {
+                Surface(
+                    onClick = { showLayerPickerMenu = true },
+                    shape = RoundedCornerShape(12.dp),
+                    color = SurfaceWhite,
+                    border = BorderStroke(1.dp, SlateBorder),
+                    shadowElevation = 4.dp,
+                    modifier = Modifier.testTag("map_layer_switch"),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
-                                contentDescription = "Open in Google Maps",
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(12.dp),
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = "Open in Google Maps",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = IndigoPrimary,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = SurfaceWhite.copy(alpha = 0.88f),
-                        border = BorderStroke(0.5.dp, SlateBorder),
-                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Layers,
+                            contentDescription = "Select map tile layer",
+                            tint = IndigoPrimary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(6.dp))
                         Text(
-                            text = when {
-                                mapLayerType == MapLayerType.SATELLITE && showHybridRoads ->
-                                    "© Esri + OSM Hybrid"
-                                mapLayerType == MapLayerType.SATELLITE ->
-                                    "© Esri World Imagery"
-                                else ->
-                                    "© OpenStreetMap"
-                            },
-                            style = MaterialTheme.typography.labelSmall,
-                            color = SlateInk600,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            text = mapLayerType.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = SlateInk900,
                         )
                     }
                 }
 
-                // Right-Side Map Controls: Overlay, Layer Switcher, My Location GPS, Zoom +/-
-                Column(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    horizontalAlignment = Alignment.End,
+                DropdownMenu(
+                    expanded = showLayerPickerMenu,
+                    onDismissRequest = { showLayerPickerMenu = false },
                 ) {
-                    Surface(
-                        onClick = { showOverlaySheet = true },
-                        shape = RoundedCornerShape(12.dp),
-                        color = if (state.groundOverlays.isNotEmpty() || state.kmlPlacemarks.isNotEmpty()) IndigoSoft else SurfaceWhite,
-                        border = BorderStroke(
-                            1.dp,
-                            if (state.groundOverlays.isNotEmpty() || state.kmlPlacemarks.isNotEmpty()) IndigoPrimary else SlateBorder,
-                        ),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.testTag("map_overlay_button"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = "Map overlays and KML/KMZ",
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            val overlayCount = state.groundOverlays.size + if (state.kmlPlacemarks.isNotEmpty()) 1 else 0
-                            Text(
-                                text = if (overlayCount > 0) "Overlay ($overlayCount)" else "Overlay",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = SlateInk900,
-                            )
-                        }
-                    }
-
-                    Surface(
-                        onClick = {
-                            if (mapLayerType == MapLayerType.SATELLITE && showHybridRoads) {
-                                showHybridRoads = false
-                            } else if (mapLayerType == MapLayerType.SATELLITE) {
-                                showHybridRoads = true
-                                onToggleMapType()
-                            } else {
-                                showHybridRoads = true
-                                onToggleMapType()
-                            }
-                        },
-                        shape = RoundedCornerShape(12.dp),
-                        color = SurfaceWhite,
-                        border = BorderStroke(1.dp, SlateBorder),
-                        shadowElevation = 4.dp,
-                        modifier = Modifier.testTag("map_layer_switch"),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Layers,
-                                contentDescription = "Switch map style",
-                                tint = IndigoPrimary,
-                                modifier = Modifier.size(18.dp),
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            val styleLabel = when {
-                                mapLayerType == MapLayerType.SATELLITE && showHybridRoads -> "Hybrid"
-                                mapLayerType == MapLayerType.SATELLITE -> "Satellite"
-                                else -> "Street"
-                            }
-                            Text(
-                                text = styleLabel,
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                color = SlateInk900,
-                            )
-                        }
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = {
-                            if (hasLocationPermission) {
-                                moveToCurrentLocation()
-                            } else {
-                                locationPermissionLauncher.launch(
-                                    arrayOf(
-                                        Manifest.permission.ACCESS_FINE_LOCATION,
-                                        Manifest.permission.ACCESS_COARSE_LOCATION,
-                                    )
+                    MapLayerType.entries.forEach { layerOption ->
+                        DropdownMenuItem(
+                            text = {
+                                Text(
+                                    text = layerOption.label,
+                                    fontWeight = if (layerOption == mapLayerType) FontWeight.Bold else FontWeight.Normal,
+                                    color = if (layerOption == mapLayerType) IndigoPrimary else SlateInk900,
                                 )
-                            }
-                        },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = SurfaceWhite,
-                            contentColor = IndigoPrimary,
-                        ),
-                        modifier = Modifier.testTag("map_my_location"),
-                    ) {
-                        Icon(Icons.Rounded.MyLocation, contentDescription = "My location")
-                    }
-
-                    Surface(
-                        shape = RoundedCornerShape(999.dp),
-                        color = if (state.cameraZoom > 19f) IndigoSoft else SurfaceWhite,
-                        border = BorderStroke(1.dp, if (state.cameraZoom > 19f) IndigoPrimary else SlateBorder),
-                        shadowElevation = 2.dp,
-                    ) {
-                        Text(
-                            text = if (state.cameraZoom > 19f) {
-                                "Force Z${UnitRegistry.formatValue(state.cameraZoom.toDouble(), 1)}"
-                            } else {
-                                "Z${UnitRegistry.formatValue(state.cameraZoom.toDouble(), 1)}"
                             },
-                            style = TabularReadoutStyle.copy(
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = if (state.cameraZoom > 19f) IndigoPrimary else SlateInk600,
-                            ),
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                            onClick = {
+                                showLayerPickerMenu = false
+                                onSelectMapType(layerOption)
+                            },
                         )
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = {
-                            val target = (mapView.zoomLevelDouble + 1.0).coerceAtMost(MAX_MAP_FORCE_ZOOM)
-                            mapView.controller.zoomTo(target, 200L)
-                            projectionTick++
-                        },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = SurfaceWhite,
-                            contentColor = SlateInk900,
-                        ),
-                        modifier = Modifier.testTag("map_zoom_in"),
-                    ) {
-                        Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in")
-                    }
-
-                    FilledTonalIconButton(
-                        onClick = {
-                            val target = (mapView.zoomLevelDouble - 1.0).coerceAtLeast(MIN_MAP_ZOOM)
-                            mapView.controller.zoomTo(target, 200L)
-                            projectionTick++
-                        },
-                        colors = IconButtonDefaults.filledTonalIconButtonColors(
-                            containerColor = SurfaceWhite,
-                            contentColor = SlateInk900,
-                        ),
-                        modifier = Modifier.testTag("map_zoom_out"),
-                    ) {
-                        Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out")
                     }
                 }
             }
 
-            AnimatedVisibility(visible = state.activeOverlay != null && state.isOverlayAdjustOpen) {
-                state.activeOverlay?.let { ov ->
-                    MapOverlayAdjustCard(
-                        overlay = ov,
-                        onOpacityChange = { alpha, persist ->
-                            onUpdateOverlayTransform(ov.copy(opacity = alpha), persist)
-                        },
-                        onRotationChange = { deg, persist ->
-                            onUpdateOverlayTransform(ov.copy(rotationDeg = deg), persist)
-                        },
-                        onToggleAspectLock = {
-                            onUpdateOverlayTransform(ov.copy(aspectLocked = !ov.aspectLocked), true)
-                        },
-                        onToggleVisibility = {
-                            onUpdateOverlayTransform(ov.copy(isVisible = !ov.isVisible), true)
-                        },
-                        onToggleLock = { onToggleOverlayLock(ov.id) },
-                        onScaleBy = onScaleOverlayBy,
-                        onFitToView = onFitOverlayToView,
-                        onExportKmz = { onExportKmz { shareExportedKmzFile(it) } },
-                        onClosePanel = { onSetOverlayAdjustOpen(false) },
-                    )
-                }
+            FilledTonalIconButton(
+                onClick = {
+                    if (hasLocationPermission) {
+                        moveToCurrentLocation()
+                    } else {
+                        locationPermissionLauncher.launch(
+                            arrayOf(
+                                Manifest.permission.ACCESS_FINE_LOCATION,
+                                Manifest.permission.ACCESS_COARSE_LOCATION,
+                            )
+                        )
+                    }
+                },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = SurfaceWhite,
+                    contentColor = IndigoPrimary,
+                ),
+                modifier = Modifier.testTag("map_my_location"),
+            ) {
+                Icon(Icons.Rounded.MyLocation, contentDescription = "My location")
+            }
+
+            Surface(
+                shape = RoundedCornerShape(999.dp),
+                color = if (state.cameraZoom > 19f) IndigoSoft else SurfaceWhite,
+                border = BorderStroke(1.dp, if (state.cameraZoom > 19f) IndigoPrimary else SlateBorder),
+                shadowElevation = 2.dp,
+            ) {
+                Text(
+                    text = if (state.cameraZoom > 19f) {
+                        "Force Z${UnitRegistry.formatValue(state.cameraZoom.toDouble(), 1)}"
+                    } else {
+                        "Z${UnitRegistry.formatValue(state.cameraZoom.toDouble(), 1)}"
+                    },
+                    style = TabularReadoutStyle.copy(
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = if (state.cameraZoom > 19f) IndigoPrimary else SlateInk600,
+                    ),
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                )
+            }
+
+            FilledTonalIconButton(
+                onClick = {
+                    val target = (mapView.zoomLevelDouble + 1.0).coerceAtMost(MAX_MAP_FORCE_ZOOM)
+                    mapView.controller.zoomTo(target, 200L)
+                    projectionTick++
+                },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = SurfaceWhite,
+                    contentColor = SlateInk900,
+                ),
+                modifier = Modifier.testTag("map_zoom_in"),
+            ) {
+                Icon(Icons.Rounded.ZoomIn, contentDescription = "Zoom in")
+            }
+
+            FilledTonalIconButton(
+                onClick = {
+                    val target = (mapView.zoomLevelDouble - 1.0).coerceAtLeast(MIN_MAP_ZOOM)
+                    mapView.controller.zoomTo(target, 200L)
+                    projectionTick++
+                },
+                colors = IconButtonDefaults.filledTonalIconButtonColors(
+                    containerColor = SurfaceWhite,
+                    contentColor = SlateInk900,
+                ),
+                modifier = Modifier.testTag("map_zoom_out"),
+            ) {
+                Icon(Icons.Rounded.ZoomOut, contentDescription = "Zoom out")
             }
         }
     }
@@ -1153,74 +1131,119 @@ fun MapWorkspaceScreen(
             areaUnit = activeAreaUnit,
             onSelectLayer = onSelectLayer,
             onDeleteLayer = onDeleteLayer,
-            onAddCurrentAsLayer = {
-                showLayersSheet = false
-                if (state.activePoints.size >= 3) {
-                    showAddDaagDialog = true
-                } else {
-                    onAddLayer("", "")
-                }
-            },
+            onAddCurrentAsLayer = onAddLayer,
             onDismiss = { showLayersSheet = false },
-            onEditLayer = { layer, daag, name -> onEditLayer(layer.id, daag, name) },
         )
     }
 
-    if (showAddDaagDialog) {
-        DaagLayerDialog(
-            title = "Add Daag / Plot Layer",
-            initialName = "Plot ${state.savedLayers.size + 1}",
-            onConfirm = { daag, name ->
-                showAddDaagDialog = false
-                onAddLayer(daag, name)
-            },
-            onDismiss = { showAddDaagDialog = false },
+    if (showSplitSheet) {
+        PlotSplitSheet(
+            isMapMode = true,
+            geoPolygon = state.activePoints,
+            planarPolygon = emptyList(),
+            pixelsPerFoot = 0.0,
+            areaUnit = activeAreaUnit,
+            onApplyGeoParts = onApplySplitParts,
+            onApplyPlanarParts = {},
+            onDismiss = { showSplitSheet = false },
         )
     }
 
-    if (showOverlaySheet) {
-        MapOverlayManagerSheet(
-            groundOverlays = state.groundOverlays,
-            activeOverlayId = state.activeOverlayId,
-            kmlPlacemarks = state.kmlPlacemarks,
-            galleryMaps = galleryMaps,
-            hasMeasuredPlots = state.savedLayers.isNotEmpty() || state.activePoints.size >= 3,
-            onPickImageOverlay = {
-                imageOverlayPicker.launch(
-                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                )
-            },
-            onPickKmlKmz = {
-                kmlKmzPicker.launch(
-                    arrayOf(
-                        "application/vnd.google-earth.kml+xml",
-                        "application/vnd.google-earth.kmz",
-                        "application/zip",
-                        "text/xml",
-                        "*/*",
+    if (showOfflineSheet) {
+        OfflineMapManagerSheet(
+            mapView = mapView,
+            activeLayerType = mapLayerType,
+            onMessage = onMessage,
+            onDismiss = { showOfflineSheet = false },
+        )
+    }
+
+    if (showExportSheet) {
+        val exportLayers = remember(state.savedLayers, state.activePoints) {
+            buildList {
+                addAll(state.savedLayers)
+                if (state.activePoints.size >= 3) {
+                    add(
+                        PolygonLayer(
+                            id = "active_export",
+                            name = "Active Plot",
+                            colorHex = "#4F46E5",
+                            areaSqMeters = state.activeAreaSqMeters,
+                            perimeterMeters = state.activePerimeterMeters,
+                            points = state.activePoints.map { MeasurementPoint(it.latitude, it.longitude) },
+                        )
                     )
-                )
+                }
+            }
+        }
+        ExportReportSheet(
+            defaultTitle = "GPS Plot Survey",
+            mode = MeasurementMode.MAP,
+            layers = exportLayers,
+            areaUnit = activeAreaUnit,
+            pixelsPerFoot = 0.0,
+            onMessage = onMessage,
+            onDismiss = { showExportSheet = false },
+        )
+    }
+
+    if (showOcrSheet) {
+        OcrScannerSheet(
+            onApplyExtractedTitle = { scanned ->
+                saveDefaultTitle = scanned
+                showSaveDialog = true
             },
-            onOverlayGalleryMap = onOverlayGalleryMap,
-            onSelectOverlay = onSelectOverlay,
-            onToggleOverlayLock = onToggleOverlayLock,
-            onRemoveOverlay = onRemoveOverlay,
-            onConvertKmlToDaagLayers = onConvertKmlToDaagLayers,
-            onClearKmlPlacemarks = onClearKmlPlacemarks,
-            onExportKmz = { onExportKmz { shareExportedKmzFile(it) } },
-            onDismiss = { showOverlaySheet = false },
+            onMessage = onMessage,
+            onDismiss = { showOcrSheet = false },
         )
     }
 
     if (showSaveDialog) {
         SaveMeasurementDialog(
-            defaultTitle = "GPS Plot Survey",
+            defaultTitle = saveDefaultTitle,
             onConfirm = { title ->
                 showSaveDialog = false
                 onSaveMeasurement(title)
             },
             onDismiss = { showSaveDialog = false },
         )
+    }
+}
+
+@Composable
+private fun MapProActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (active) IndigoPrimary else SurfaceWhite,
+        border = BorderStroke(1.dp, if (active) IndigoPrimary else SlateBorder),
+        shadowElevation = 3.dp,
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) SurfaceWhite else IndigoPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (active) SurfaceWhite else SlateInk900,
+                maxLines = 1,
+            )
+        }
     }
 }
 

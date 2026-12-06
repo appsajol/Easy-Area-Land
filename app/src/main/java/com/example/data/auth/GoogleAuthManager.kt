@@ -59,6 +59,10 @@ object GoogleAuthManager {
         return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
     }
 
+    fun isFirebaseConfigured(context: Context): Boolean =
+        runCatching { FirebaseApp.getApps(context).isNotEmpty() }.getOrDefault(false) &&
+            !resolveWebClientId(context).isNullOrBlank()
+
     fun attemptAutoSignIn(
         context: Context,
         credentialManager: CredentialManager,
@@ -156,11 +160,18 @@ object GoogleAuthManager {
             } catch (e: GetCredentialCancellationException) {
                 Log.w(TAG, "Google Sign-In flow cancelled or dismissed: ${e.message}", e)
                 onAuthCancelled()
+            } catch (e: androidx.credentials.exceptions.NoCredentialException) {
+                Log.w(TAG, "No Google credential available on device: ${e.message}", e)
+                onAuthError("No Google account found on device. Add a Google account in device Settings or use local ZIP backup.")
+            } catch (e: androidx.credentials.exceptions.GetCredentialException) {
+                Log.w(TAG, "Credential Manager error: ${e.type} ${e.message}", e)
+                onAuthError(e.errorMessage?.toString()?.takeIf { it.isNotBlank() }
+                    ?: "Google Play Services unavailable or sign-in interrupted. Local data stays safe offline.")
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.e(TAG, "Google Sign-In failed", e)
-                onAuthError(e.localizedMessage ?: "Sign-in failed. Please try again.")
+                onAuthError(e.localizedMessage ?: "Sign-in failed. Local data remains safe on device.")
             }
         }
     }

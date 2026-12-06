@@ -97,37 +97,48 @@ jobs:
             echo "$GOOGLE_SERVICES_JSON_BASE64" | base64 --decode > "${{ github.workspace }}/app/google-services.json"
           fi
 
-      - name: Run measurement math unit tests
+      - name: Run measurement and GIS unit tests
         run: ./gradlew :app:testDebugUnitTest --tests "com.example.MeasurementMathTest"
 
-      - name: Build signed Release APK
+      - name: Build signed Release APK & AAB
         env:
           KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
-          ./gradlew :app:assembleRelease \
+          ./gradlew :app:assembleRelease :app:bundleRelease \
             -PversionName="${{ steps.version.outputs.version_name }}" \
             -PversionCode="${{ steps.version.outputs.version_code }}"
 
-      - name: Package EasyArea APK
+      - name: Package EasyArea APK & AAB
         id: package
         run: |
           APK_SOURCE=$(find app/build/outputs/apk/release -maxdepth 2 -name "*.apk" ! -name "*-unsigned.apk" | head -n 1)
+          AAB_SOURCE=$(find app/build/outputs/bundle/release -maxdepth 2 -name "*.aab" | head -n 1)
           if [ -z "$APK_SOURCE" ]; then
             echo "No signed release APK found!" >&2
             exit 1
           fi
+          if [ -z "$AAB_SOURCE" ]; then
+            echo "No release AAB found!" >&2
+            exit 1
+          fi
           FINAL_APK="EasyArea-v${{ steps.version.outputs.version_name }}.apk"
+          FINAL_AAB="EasyArea-v${{ steps.version.outputs.version_name }}.aab"
           cp "$APK_SOURCE" "${{ github.workspace }}/${FINAL_APK}"
+          cp "$AAB_SOURCE" "${{ github.workspace }}/${FINAL_AAB}"
           echo "apk_name=${FINAL_APK}" >> "$GITHUB_OUTPUT"
           echo "apk_path=${{ github.workspace }}/${FINAL_APK}" >> "$GITHUB_OUTPUT"
+          echo "aab_name=${FINAL_AAB}" >> "$GITHUB_OUTPUT"
+          echo "aab_path=${{ github.workspace }}/${FINAL_AAB}" >> "$GITHUB_OUTPUT"
 
-      - name: Upload APK workflow artifact
+      - name: Upload APK & AAB workflow artifacts
         uses: actions/upload-artifact@v4
         with:
-          name: ${{ steps.package.outputs.apk_name }}
-          path: ${{ steps.package.outputs.apk_path }}
+          name: EasyArea-v${{ steps.version.outputs.version_name }}-builds
+          path: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.aab_path }}
           retention-days: 30
 
       - name: Publish GitHub Release
@@ -138,16 +149,19 @@ jobs:
           name: Easy Area ${{ steps.version.outputs.tag_name }}
           make_latest: true
           generate_release_notes: true
-          files: ${{ steps.package.outputs.apk_path }}
+          files: |
+            ${{ steps.package.outputs.apk_path }}
+            ${{ steps.package.outputs.aab_path }}
           body: |
             ### Install on Android
             1. Download **`${{ steps.package.outputs.apk_name }}`** from **Assets** below.
             2. Open the downloaded `.apk` file on your Android phone.
             3. Allow installation from your browser or file manager if prompted, then tap **Install**.
 
+            *(Google Play Store App Bundle **`${{ steps.package.outputs.aab_name }}`** is also attached.)*
+
       - name: Clean up temporary build secrets
         if: always()
         run: |
           rm -f "${{ github.workspace }}/release-keystore.jks"
           rm -f "${{ github.workspace }}/debug.keystore"
-          rm -f "${{ github.workspace }}/app/google-services.json"

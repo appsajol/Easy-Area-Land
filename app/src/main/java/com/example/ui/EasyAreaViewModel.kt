@@ -5,12 +5,9 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CustomUnitModel
-import com.example.data.KmlGeometryType
-import com.example.data.KmlPlacemarkOverlay
+import com.example.data.GeoRefControlPoint
 import com.example.data.LabelColorOption
-import com.example.data.MapGroundOverlayModel
 import com.example.data.MapLayerType
-import com.example.data.MapOverlayWorkspaceState
 import com.example.data.MeasurementMode
 import com.example.data.MeasurementPoint
 import com.example.data.PolygonLayer
@@ -18,22 +15,22 @@ import com.example.data.SavedMeasurementModel
 import com.example.data.UserMapModel
 import com.example.data.UserPreferencesModel
 import com.example.data.auth.GoogleAuthManager
+import com.example.data.export.BackupManager
 import com.example.data.local.MapImageStorage
 import com.example.data.repository.CloudSyncStatus
 import com.example.data.repository.EasyAreaRepository
 import com.example.domain.AreaUnit
+import com.example.domain.GeoHomographyTransform
 import com.example.domain.GeoMath
-import com.example.domain.GeoOverlayMath
 import com.example.domain.GeoPoint
+import com.example.domain.GeoReferencingMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
+import com.example.domain.SplitGeoPart
+import com.example.domain.SplitPlanarPart
 import com.example.domain.UnitRegistry
 import com.example.ui.theme.LayerPalette
 import com.google.firebase.auth.FirebaseUser
-import kotlinx.coroutines.flow.first
-import java.io.File
-import kotlin.math.cos
-import kotlin.math.pow
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -71,10 +68,6 @@ data class MapSessionState(
     val isSearchOpen: Boolean = false,
     val searchQuery: String = "",
     val isSearching: Boolean = false,
-    val groundOverlays: List<MapGroundOverlayModel> = emptyList(),
-    val activeOverlayId: String? = null,
-    val kmlPlacemarks: List<KmlPlacemarkOverlay> = emptyList(),
-    val isOverlayAdjustOpen: Boolean = false,
 ) {
     val activeAreaSqMeters: Double
         get() = GeoMath.sphericalPolygonAreaSqMeters(activePoints)
@@ -86,8 +79,6 @@ data class MapSessionState(
         get() = savedLayers.sumOf { it.perimeterMeters } + activePerimeterMeters
     val layerCount: Int
         get() = savedLayers.size + if (activePoints.size >= 3) 1 else 0
-    val activeOverlay: MapGroundOverlayModel?
-        get() = groundOverlays.firstOrNull { it.id == activeOverlayId } ?: groundOverlays.firstOrNull()
 }
 
 data class ImageSessionState(
@@ -101,13 +92,24 @@ data class ImageSessionState(
     val calibrationPoints: List<PlanarPoint> = emptyList(),
     val pendingCalibrationPixelDist: Double? = null,
     val pixelsPerFoot: Double = 0.0,
+    val isGeoRefMode: Boolean = false,
+    val geoRefControlPoints: List<GeoRefControlPoint> = emptyList(),
+    val geoHomography: GeoHomographyTransform? = null,
     val selectedAreaUnitId: String = "shotok",
     val selectedSecondaryUnitId: String = "ft",
 ) {
     val activeAreaSqMeters: Double
-        get() = PlanarMath.planarPolygonAreaSqMeters(activePoints, pixelsPerFoot)
+        get() = if (geoHomography != null && activePoints.size >= 3) {
+            GeoMath.sphericalPolygonAreaSqMeters(activePoints.map { geoHomography.pixelToGeo(it) })
+        } else {
+            PlanarMath.planarPolygonAreaSqMeters(activePoints, pixelsPerFoot)
+        }
     val activePerimeterMeters: Double
-        get() = PlanarMath.planarPerimeterMeters(activePoints, pixelsPerFoot)
+        get() = if (geoHomography != null && activePoints.size >= 2) {
+            GeoMath.polygonPerimeterMeters(activePoints.map { geoHomography.pixelToGeo(it) })
+        } else {
+            PlanarMath.planarPerimeterMeters(activePoints, pixelsPerFoot)
+        }
     val totalAreaSqMeters: Double
         get() = savedLayers.sumOf { it.areaSqMeters } + activeAreaSqMeters
     val totalPerimeterMeters: Double
@@ -203,23 +205,6 @@ class EasyAreaViewModel(
             }
         }
 
-        // Restore persisted map overlays & KML placemarks on startup
-        viewModelScope.launch {
-            val savedOverlays = repository.mapOverlayStateFlow.first()
-            val validOverlays = savedOverlays.groundOverlays.filter { File(it.imagePath).exists() }
-            if (validOverlays.isNotEmpty() || savedOverlays.kmlPlacemarks.isNotEmpty()) {
-                _mapState.update { curr ->
-                    curr.copy(
-                        groundOverlays = validOverlays,
-                        activeOverlayId = savedOverlays.activeOverlayId
-                            ?.takeIf { id -> validOverlays.any { it.id == id } }
-                            ?: validOverlays.firstOrNull()?.id,
-                        kmlPlacemarks = savedOverlays.kmlPlacemarks,
-                    )
-                }
-            }
-        }
-
         // Auto-sync immediately when signed in with Google
         viewModelScope.launch {
             authUser.collect { user ->
@@ -309,53 +294,29 @@ class EasyAreaViewModel(
         }
     }
 
-    fun addMapLayer(daagNumber: String = "", customName: String = "") {
+    fun addMapLayer() {
         _mapState.update { state ->
             if (state.activePoints.size < 3) {
                 emitMessage("Place at least 3 pins to add a layer")
                 return@update state
             }
             val nextIdx = state.savedLayers.size + 1
-            val cleanDaag = daagNumber.trim().take(32)
-            val cleanName = customName.trim().take(60).ifBlank {
-                if (cleanDaag.isNotBlank()) "Daag $cleanDaag" else "Plot $nextIdx"
-            }
             val color = LayerPalette[(nextIdx - 1) % LayerPalette.size]
             val hex = String.format("#%06X", 0xFFFFFF and color.value.toInt().let {
                 ((color.red * 255).toInt() shl 16) or ((color.green * 255).toInt() shl 8) or (color.blue * 255).toInt()
             })
             val newLayer = PolygonLayer(
                 id = "layer_${UUID.randomUUID().toString().take(8)}",
-                name = cleanName,
+                name = "Plot $nextIdx",
                 colorHex = hex,
                 areaSqMeters = state.activeAreaSqMeters,
                 perimeterMeters = state.activePerimeterMeters,
                 points = state.activePoints.map { MeasurementPoint(it.latitude, it.longitude) },
-                daagNumber = cleanDaag,
             )
             state.copy(
                 savedLayers = state.savedLayers + newLayer,
                 activePoints = emptyList(),
                 highlightedLayerId = newLayer.id,
-            )
-        }
-    }
-
-    fun renameMapLayer(layerId: String, daagNumber: String, customName: String) {
-        val cleanDaag = daagNumber.trim().take(32)
-        val cleanName = customName.trim().take(60)
-        _mapState.update { state ->
-            state.copy(
-                savedLayers = state.savedLayers.map { layer ->
-                    if (layer.id == layerId) {
-                        layer.copy(
-                            daagNumber = cleanDaag,
-                            name = cleanName.ifBlank {
-                                if (cleanDaag.isNotBlank()) "Daag $cleanDaag" else layer.name
-                            },
-                        )
-                    } else layer
-                }
             )
         }
     }
@@ -384,9 +345,60 @@ class EasyAreaViewModel(
     }
 
     fun toggleMapType() {
-        val current = preferences.value.mapType
-        val next = if (current == MapLayerType.SATELLITE) MapLayerType.STANDARD else MapLayerType.SATELLITE
+        val entries = MapLayerType.entries
+        val currentIdx = entries.indexOf(preferences.value.mapType).coerceAtLeast(0)
+        val next = entries[(currentIdx + 1) % entries.size]
         viewModelScope.launch { repository.updateMapType(next) }
+    }
+
+    fun selectMapType(mapType: MapLayerType) {
+        viewModelScope.launch { repository.updateMapType(mapType) }
+    }
+
+    fun applyMapSplitLayers(parts: List<SplitGeoPart>) {
+        if (parts.isEmpty()) return
+        val newLayers = parts.mapIndexed { idx, part ->
+            val color = LayerPalette[idx % LayerPalette.size]
+            val hex = String.format(
+                "#%02X%02X%02X",
+                (color.red * 255).toInt(),
+                (color.green * 255).toInt(),
+                (color.blue * 255).toInt(),
+            )
+            PolygonLayer(
+                id = "split_${UUID.randomUUID().toString().take(8)}",
+                name = part.label,
+                colorHex = hex,
+                areaSqMeters = part.areaSqMeters,
+                perimeterMeters = part.perimeterMeters,
+                points = part.points.map { MeasurementPoint(it.latitude, it.longitude) },
+            )
+        }
+        _mapState.update {
+            it.copy(
+                savedLayers = it.savedLayers + newLayers,
+                activePoints = emptyList(),
+                highlightedLayerId = newLayers.firstOrNull()?.id,
+            )
+        }
+        emitMessage("Plot split into ${newLayers.size} layers")
+    }
+
+    fun importGeoLayersToMap(layers: List<PolygonLayer>) {
+        if (layers.isEmpty()) return
+        val first = layers.first().points.firstOrNull()
+        _mapState.update { state ->
+            state.copy(
+                savedLayers = state.savedLayers + layers,
+                highlightedLayerId = layers.first().id,
+                cameraLat = first?.a ?: state.cameraLat,
+                cameraLng = first?.b ?: state.cameraLng,
+                cameraZoom = if (first != null) 17.5f else state.cameraZoom,
+                cameraMoveTrigger = if (first != null) state.cameraMoveTrigger + 1 else state.cameraMoveTrigger,
+            )
+        }
+        _activeTab.value = AppTab.MAP
+        emitMessage("Imported ${layers.size} plot(s) onto Map")
     }
 
     fun saveMapMeasurement(title: String) {
@@ -446,6 +458,9 @@ class EasyAreaViewModel(
                 isCalibrating = false,
                 calibrationPoints = emptyList(),
                 pendingCalibrationPixelDist = null,
+                isGeoRefMode = false,
+                geoRefControlPoints = emptyList(),
+                geoHomography = null,
                 pixelsPerFoot = map.calibrationPxPerFoot,
             )
         }
@@ -498,9 +513,36 @@ class EasyAreaViewModel(
         }
     }
 
+    fun toggleImageGeoRefMode() {
+        _imageState.update { state ->
+            val entering = !state.isGeoRefMode
+            state.copy(
+                isGeoRefMode = entering,
+                isCalibrating = false,
+                calibrationPoints = emptyList(),
+                pendingCalibrationPixelDist = null,
+            )
+        }
+    }
+
     fun onImageCanvasTap(point: PlanarPoint) {
         _imageState.update { state ->
-            if (state.isCalibrating) {
+            if (state.isGeoRefMode) {
+                val baseLat = _mapState.value.cameraLat
+                val baseLng = _mapState.value.cameraLng
+                val cp = GeoRefControlPoint(
+                    pixelX = point.x,
+                    pixelY = point.y,
+                    latitude = baseLat,
+                    longitude = baseLng,
+                )
+                val updated = if (state.geoRefControlPoints.size < 4) {
+                    state.geoRefControlPoints + cp
+                } else {
+                    state.geoRefControlPoints.drop(1) + cp
+                }
+                state.copy(geoRefControlPoints = updated)
+            } else if (state.isCalibrating) {
                 val updated = (state.calibrationPoints + point).take(2)
                 if (updated.size == 2) {
                     val distPx = PlanarMath.pixelDistance(updated[0], updated[1])
@@ -517,6 +559,133 @@ class EasyAreaViewModel(
                 state
             }
         }
+    }
+
+    fun updateGeoRefControlPointCoords(index: Int, latitude: Double, longitude: Double) {
+        _imageState.update { state ->
+            if (index !in state.geoRefControlPoints.indices) return@update state
+            val list = state.geoRefControlPoints.toMutableList()
+            list[index] = list[index].copy(latitude = latitude, longitude = longitude)
+            state.copy(geoRefControlPoints = list)
+        }
+    }
+
+    fun clearGeoRefControlPoints() {
+        _imageState.update {
+            it.copy(geoRefControlPoints = emptyList(), geoHomography = null)
+        }
+    }
+
+    fun applyGeoReferencing(): Boolean {
+        val state = _imageState.value
+        val result = GeoReferencingMath.solveTransform(state.geoRefControlPoints)
+        return result.fold(
+            onSuccess = { transform ->
+                _imageState.update { curr ->
+                    val recalculated = curr.savedLayers.map { layer ->
+                        val geoPts = layer.points.map { transform.pixelToGeo(PlanarPoint(it.a, it.b)) }
+                        layer.copy(
+                            areaSqMeters = GeoMath.sphericalPolygonAreaSqMeters(geoPts),
+                            perimeterMeters = GeoMath.polygonPerimeterMeters(geoPts),
+                        )
+                    }
+                    curr.copy(
+                        geoHomography = transform,
+                        isGeoRefMode = false,
+                        savedLayers = recalculated,
+                    )
+                }
+                emitMessage("4-Point Geo-Referencing active (RMSE ${UnitRegistry.formatValue(transform.rmseMeters, 2)} m)")
+                true
+            },
+            onFailure = { err ->
+                emitMessage(err.localizedMessage ?: "Geo-Referencing failed")
+                false
+            }
+        )
+    }
+
+    fun openGeoReferencedPlotsOnMap() {
+        val state = _imageState.value
+        val transform = state.geoHomography
+        if (transform == null) {
+            emitMessage("Apply 4-Point Geo-Referencing first")
+            return
+        }
+        val sourceLayers = buildList {
+            addAll(state.savedLayers)
+            if (state.activePoints.size >= 3) {
+                add(
+                    PolygonLayer(
+                        id = "georef_${UUID.randomUUID().toString().take(8)}",
+                        name = "Mouza Plot",
+                        colorHex = "#4F46E5",
+                        areaSqMeters = state.activeAreaSqMeters,
+                        perimeterMeters = state.activePerimeterMeters,
+                        points = state.activePoints.map { MeasurementPoint(it.x, it.y) },
+                    )
+                )
+            }
+        }
+        if (sourceLayers.isEmpty()) {
+            val center = transform.pixelToGeo(
+                PlanarPoint(
+                    state.geoRefControlPoints.map { it.pixelX }.average(),
+                    state.geoRefControlPoints.map { it.pixelY }.average(),
+                )
+            )
+            moveMapCamera(center.latitude, center.longitude, 18f)
+            _activeTab.value = AppTab.MAP
+            emitMessage("Centered Map on Geo-Referenced Mouza")
+            return
+        }
+        val geoLayers = sourceLayers.map { layer ->
+            val geoPts = layer.points.map { transform.pixelToGeo(PlanarPoint(it.a, it.b)) }
+            layer.copy(
+                id = "map_${layer.id}",
+                areaSqMeters = GeoMath.sphericalPolygonAreaSqMeters(geoPts),
+                perimeterMeters = GeoMath.polygonPerimeterMeters(geoPts),
+                points = geoPts.map { MeasurementPoint(it.latitude, it.longitude) },
+            )
+        }
+        importGeoLayersToMap(geoLayers)
+    }
+
+    fun applyImageSplitLayers(parts: List<SplitPlanarPart>) {
+        if (parts.isEmpty()) return
+        val transform = _imageState.value.geoHomography
+        val newLayers = parts.mapIndexed { idx, part ->
+            val color = LayerPalette[idx % LayerPalette.size]
+            val hex = String.format(
+                "#%02X%02X%02X",
+                (color.red * 255).toInt(),
+                (color.green * 255).toInt(),
+                (color.blue * 255).toInt(),
+            )
+            val areaM2 = if (transform != null) {
+                GeoMath.sphericalPolygonAreaSqMeters(part.points.map { transform.pixelToGeo(it) })
+            } else part.areaSqMeters
+            val perimM = if (transform != null) {
+                GeoMath.polygonPerimeterMeters(part.points.map { transform.pixelToGeo(it) })
+            } else part.perimeterMeters
+
+            PolygonLayer(
+                id = "split_${UUID.randomUUID().toString().take(8)}",
+                name = part.label,
+                colorHex = hex,
+                areaSqMeters = areaM2,
+                perimeterMeters = perimM,
+                points = part.points.map { MeasurementPoint(it.x, it.y) },
+            )
+        }
+        _imageState.update {
+            it.copy(
+                savedLayers = it.savedLayers + newLayers,
+                activePoints = emptyList(),
+                highlightedLayerId = newLayers.firstOrNull()?.id,
+            )
+        }
+        emitMessage("Plot split into ${newLayers.size} layers")
     }
 
     fun confirmCalibration(realDistanceFeet: Double) {
@@ -570,7 +739,9 @@ class EasyAreaViewModel(
 
     fun undoImagePoint() {
         _imageState.update { state ->
-            if (state.isCalibrating && state.calibrationPoints.isNotEmpty()) {
+            if (state.isGeoRefMode && state.geoRefControlPoints.isNotEmpty()) {
+                state.copy(geoRefControlPoints = state.geoRefControlPoints.dropLast(1))
+            } else if (state.isCalibrating && state.calibrationPoints.isNotEmpty()) {
                 state.copy(calibrationPoints = state.calibrationPoints.dropLast(1), pendingCalibrationPixelDist = null)
             } else if (state.activePoints.isNotEmpty()) {
                 state.copy(activePoints = state.activePoints.dropLast(1))
@@ -586,21 +757,19 @@ class EasyAreaViewModel(
                 highlightedLayerId = null,
                 calibrationPoints = emptyList(),
                 pendingCalibrationPixelDist = null,
+                geoRefControlPoints = emptyList(),
+                geoHomography = null,
             )
         }
     }
 
-    fun addImageLayer(daagNumber: String = "", customName: String = "") {
+    fun addImageLayer() {
         _imageState.update { state ->
             if (state.activePoints.size < 3) {
                 emitMessage("Tap at least 3 corners to add a layer")
                 return@update state
             }
             val nextIdx = state.savedLayers.size + 1
-            val cleanDaag = daagNumber.trim().take(32)
-            val cleanName = customName.trim().take(60).ifBlank {
-                if (cleanDaag.isNotBlank()) "Daag $cleanDaag" else "Dag Layer $nextIdx"
-            }
             val color = LayerPalette[(nextIdx - 1) % LayerPalette.size]
             val hex = String.format(
                 "#%02X%02X%02X",
@@ -610,36 +779,16 @@ class EasyAreaViewModel(
             )
             val newLayer = PolygonLayer(
                 id = "layer_${UUID.randomUUID().toString().take(8)}",
-                name = cleanName,
+                name = "Dag Layer $nextIdx",
                 colorHex = hex,
                 areaSqMeters = state.activeAreaSqMeters,
                 perimeterMeters = state.activePerimeterMeters,
                 points = state.activePoints.map { MeasurementPoint(it.x, it.y) },
-                daagNumber = cleanDaag,
             )
             state.copy(
                 savedLayers = state.savedLayers + newLayer,
                 activePoints = emptyList(),
                 highlightedLayerId = newLayer.id,
-            )
-        }
-    }
-
-    fun renameImageLayer(layerId: String, daagNumber: String, customName: String) {
-        val cleanDaag = daagNumber.trim().take(32)
-        val cleanName = customName.trim().take(60)
-        _imageState.update { state ->
-            state.copy(
-                savedLayers = state.savedLayers.map { layer ->
-                    if (layer.id == layerId) {
-                        layer.copy(
-                            daagNumber = cleanDaag,
-                            name = cleanName.ifBlank {
-                                if (cleanDaag.isNotBlank()) "Daag $cleanDaag" else layer.name
-                            },
-                        )
-                    } else layer
-                }
             )
         }
     }
@@ -845,306 +994,27 @@ class EasyAreaViewModel(
         repository.stopCloudAutoSync()
     }
 
-    // --- Map Overlay (JPG / KML / KMZ) Actions ---
-
-    private fun estimateViewportWidthMeters(lat: Double, zoom: Float): Double {
-        val metersPerPx = 156543.03 * cos(Math.toRadians(lat)).coerceAtLeast(0.1) / 2.0.pow(zoom.toDouble())
-        return (metersPerPx * 300.0).coerceIn(80.0, 6000.0)
-    }
-
-    private fun persistMapOverlayState() {
-        val state = _mapState.value
+    fun exportBackupZip(destUri: Uri) {
         viewModelScope.launch {
-            repository.saveMapOverlayState(
-                MapOverlayWorkspaceState(
-                    groundOverlays = state.groundOverlays,
-                    activeOverlayId = state.activeOverlayId,
-                    kmlPlacemarks = state.kmlPlacemarks,
-                )
-            )
-        }
-    }
-
-    fun importMapOverlayImage(uri: Uri, customName: String? = null) {
-        val snap = _mapState.value
-        val targetWidthMeters = estimateViewportWidthMeters(snap.cameraLat, snap.cameraZoom)
-        viewModelScope.launch {
-            repository.overlayStorage.importImageFromUri(
-                uri = uri,
-                displayName = customName,
-                centerLat = snap.cameraLat,
-                centerLng = snap.cameraLng,
-            ).onSuccess { baseOverlay ->
-                val (latSpan, lngSpan) = GeoOverlayMath.initialSpansForImage(
-                    centerLat = snap.cameraLat,
-                    imageWidthPx = baseOverlay.imageWidthPx,
-                    imageHeightPx = baseOverlay.imageHeightPx,
-                    targetWidthMeters = targetWidthMeters,
-                )
-                val sized = baseOverlay.copy(latSpanDeg = latSpan, lngSpanDeg = lngSpan)
-                _mapState.update { curr ->
-                    curr.copy(
-                        groundOverlays = curr.groundOverlays + sized,
-                        activeOverlayId = sized.id,
-                        isOverlayAdjustOpen = true,
-                    )
-                }
-                persistMapOverlayState()
-                emitMessage("Overlay \"${sized.name}\" placed on map — drag to align, then lock")
-            }.onFailure { err ->
-                emitMessage(err.localizedMessage ?: "Failed to import overlay image")
-            }
-        }
-    }
-
-    fun importGalleryMapAsOverlay(map: UserMapModel) {
-        val snap = _mapState.value
-        val targetWidthMeters = estimateViewportWidthMeters(snap.cameraLat, snap.cameraZoom)
-        viewModelScope.launch {
-            repository.overlayStorage.importFromGalleryMap(
-                map = map,
-                centerLat = snap.cameraLat,
-                centerLng = snap.cameraLng,
-            ).onSuccess { baseOverlay ->
-                val (latSpan, lngSpan) = GeoOverlayMath.initialSpansForImage(
-                    centerLat = snap.cameraLat,
-                    imageWidthPx = baseOverlay.imageWidthPx,
-                    imageHeightPx = baseOverlay.imageHeightPx,
-                    targetWidthMeters = targetWidthMeters,
-                )
-                val sized = baseOverlay.copy(latSpanDeg = latSpan, lngSpanDeg = lngSpan)
-                _mapState.update { curr ->
-                    curr.copy(
-                        groundOverlays = curr.groundOverlays + sized,
-                        activeOverlayId = sized.id,
-                        isOverlayAdjustOpen = true,
-                    )
-                }
-                persistMapOverlayState()
-                emitMessage("Mouza \"${sized.name}\" overlaid on map")
-            }.onFailure { err ->
-                emitMessage(err.localizedMessage ?: "Failed to overlay Mouza map")
-            }
-        }
-    }
-
-    fun importKmlOrKmzFile(uri: Uri) {
-        viewModelScope.launch {
-            repository.overlayStorage.importKmlOrKmz(uri)
-                .onSuccess { imported ->
-                    if (imported.groundOverlays.isEmpty() && imported.placemarks.isEmpty()) {
-                        val hint = if (imported.skippedMissingImages > 0) {
-                            "KML references local/remote images not bundled; export as KMZ to embed JPGs"
-                        } else {
-                            "No GroundOverlays or Placemarks found in file"
-                        }
-                        emitMessage(hint)
-                        return@onSuccess
-                    }
-
-                    val firstOverlay = imported.groundOverlays.firstOrNull()
-                    val firstPmPt = imported.placemarks.firstOrNull()?.points?.firstOrNull()
-                    val targetLat = firstOverlay?.centerLat ?: firstPmPt?.a
-                    val targetLng = firstOverlay?.centerLng ?: firstPmPt?.b
-
-                    _mapState.update { curr ->
-                        val mergedOverlays = curr.groundOverlays + imported.groundOverlays
-                        val newActiveId = firstOverlay?.id ?: curr.activeOverlayId
-                        curr.copy(
-                            groundOverlays = mergedOverlays,
-                            activeOverlayId = newActiveId,
-                            kmlPlacemarks = curr.kmlPlacemarks + imported.placemarks,
-                            isOverlayAdjustOpen = firstOverlay != null || curr.isOverlayAdjustOpen,
-                            cameraLat = targetLat ?: curr.cameraLat,
-                            cameraLng = targetLng ?: curr.cameraLng,
-                            cameraZoom = if (targetLat != null) 17f else curr.cameraZoom,
-                            cameraMoveTrigger = if (targetLat != null) curr.cameraMoveTrigger + 1 else curr.cameraMoveTrigger,
-                        )
-                    }
-                    persistMapOverlayState()
-                    val msg = buildString {
-                        append("Imported ")
-                        if (imported.groundOverlays.isNotEmpty()) append("${imported.groundOverlays.size} overlay(s)")
-                        if (imported.groundOverlays.isNotEmpty() && imported.placemarks.isNotEmpty()) append(" & ")
-                        if (imported.placemarks.isNotEmpty()) append("${imported.placemarks.size} placemark(s)")
-                        if (imported.skippedMissingImages > 0) append(" (${imported.skippedMissingImages} unbundled image skipped)")
-                    }
-                    emitMessage(msg)
+            BackupManager.exportToZipUri(getApplication(), repository, destUri)
+                .onSuccess { summary ->
+                    emitMessage("Backup exported (${summary.measurementsCount} logs, ${summary.customUnitsCount} units, ${summary.mapsCount} maps)")
                 }
                 .onFailure { err ->
-                    emitMessage(err.localizedMessage ?: "Failed to read KML/KMZ file")
+                    emitMessage(err.localizedMessage ?: "Backup export failed")
                 }
         }
     }
 
-    fun selectActiveOverlay(overlayId: String) {
-        _mapState.update { curr ->
-            val ov = curr.groundOverlays.firstOrNull { it.id == overlayId } ?: return@update curr
-            curr.copy(
-                activeOverlayId = overlayId,
-                isOverlayAdjustOpen = true,
-                cameraLat = ov.centerLat,
-                cameraLng = ov.centerLng,
-                cameraMoveTrigger = curr.cameraMoveTrigger + 1,
-            )
-        }
-        persistMapOverlayState()
-    }
-
-    fun updateOverlayTransform(updated: MapGroundOverlayModel, persist: Boolean) {
-        _mapState.update { curr ->
-            curr.copy(
-                groundOverlays = curr.groundOverlays.map { if (it.id == updated.id) updated else it },
-            )
-        }
-        if (persist) persistMapOverlayState()
-    }
-
-    fun toggleOverlayLock(overlayId: String) {
-        var nowLocked = false
-        _mapState.update { curr ->
-            val updatedList = curr.groundOverlays.map { ov ->
-                if (ov.id == overlayId) {
-                    nowLocked = !ov.isLocked
-                    ov.copy(isLocked = nowLocked)
-                } else ov
-            }
-            curr.copy(groundOverlays = updatedList)
-        }
-        persistMapOverlayState()
-        emitMessage(
-            if (nowLocked) "Overlay locked — tap map to mark Daag pins"
-            else "Overlay unlocked — drag image or corners to adjust"
-        )
-    }
-
-    fun setOverlayAdjustOpen(open: Boolean) {
-        _mapState.update { it.copy(isOverlayAdjustOpen = open) }
-    }
-
-    fun fitActiveOverlayToViewport() {
-        val snap = _mapState.value
-        val ov = snap.activeOverlay ?: return
-        val widthMeters = estimateViewportWidthMeters(snap.cameraLat, snap.cameraZoom)
-        val (latSpan, lngSpan) = GeoOverlayMath.initialSpansForImage(
-            centerLat = snap.cameraLat,
-            imageWidthPx = ov.imageWidthPx,
-            imageHeightPx = ov.imageHeightPx,
-            targetWidthMeters = widthMeters,
-        )
-        val updated = ov.copy(
-            centerLat = snap.cameraLat,
-            centerLng = snap.cameraLng,
-            latSpanDeg = latSpan,
-            lngSpanDeg = lngSpan,
-            isLocked = false,
-            isVisible = true,
-        )
-        updateOverlayTransform(updated, persist = true)
-    }
-
-    fun scaleActiveOverlayBy(factor: Double) {
-        val ov = _mapState.value.activeOverlay ?: return
-        val updated = ov.copy(
-            latSpanDeg = (ov.latSpanDeg * factor).coerceIn(0.00005, 120.0),
-            lngSpanDeg = (ov.lngSpanDeg * factor).coerceIn(0.00005, 180.0),
-        )
-        updateOverlayTransform(updated, persist = true)
-    }
-
-    fun removeOverlay(overlayId: String) {
-        val target = _mapState.value.groundOverlays.firstOrNull { it.id == overlayId } ?: return
-        _mapState.update { curr ->
-            val remaining = curr.groundOverlays.filterNot { it.id == overlayId }
-            curr.copy(
-                groundOverlays = remaining,
-                activeOverlayId = if (curr.activeOverlayId == overlayId) remaining.firstOrNull()?.id else curr.activeOverlayId,
-                isOverlayAdjustOpen = remaining.isNotEmpty() && curr.isOverlayAdjustOpen,
-            )
-        }
-        persistMapOverlayState()
+    fun importBackupZip(sourceUri: Uri) {
         viewModelScope.launch {
-            repository.overlayStorage.deleteOverlayFile(target.imagePath)
-        }
-        emitMessage("Removed overlay \"${target.name}\"")
-    }
-
-    fun convertKmlPolygonsToDaagLayers() {
-        val snap = _mapState.value
-        val polyPlacemarks = snap.kmlPlacemarks.filter {
-            it.geometryType == KmlGeometryType.POLYGON && it.points.size >= 3
-        }
-        if (polyPlacemarks.isEmpty()) {
-            emitMessage("No KML polygon features available to convert")
-            return
-        }
-        val baseIdx = snap.savedLayers.size
-        val converted = polyPlacemarks.mapIndexed { idx, pm ->
-            val geoPts = pm.points.map { GeoPoint(it.a, it.b) }
-            val area = GeoMath.sphericalPolygonAreaSqMeters(geoPts)
-            val perim = GeoMath.polygonPerimeterMeters(geoPts)
-            val color = LayerPalette[(baseIdx + idx) % LayerPalette.size]
-            val hex = pm.colorHex.takeIf { it.startsWith("#") && it.length == 7 } ?: String.format(
-                "#%06X",
-                0xFFFFFF and ((((color.red * 255).toInt() shl 16) or ((color.green * 255).toInt() shl 8) or (color.blue * 255).toInt()))
-            )
-            PolygonLayer(
-                id = "layer_${UUID.randomUUID().toString().take(8)}",
-                name = pm.name,
-                colorHex = hex,
-                areaSqMeters = area,
-                perimeterMeters = perim,
-                points = pm.points,
-                daagNumber = pm.daagNumber,
-            )
-        }
-        _mapState.update { curr ->
-            curr.copy(
-                savedLayers = curr.savedLayers + converted,
-                highlightedLayerId = converted.firstOrNull()?.id ?: curr.highlightedLayerId,
-            )
-        }
-        emitMessage("Converted ${converted.size} KML plot(s) to Daag layers")
-    }
-
-    fun clearKmlPlacemarks() {
-        _mapState.update { it.copy(kmlPlacemarks = emptyList()) }
-        persistMapOverlayState()
-        emitMessage("Cleared KML placemark overlays")
-    }
-
-    fun exportActiveOverlayAsKmz(onFileReady: (File) -> Unit) {
-        val state = _mapState.value
-        val layersToExport = buildList {
-            addAll(state.savedLayers)
-            if (state.activePoints.size >= 3) {
-                add(
-                    PolygonLayer(
-                        id = "active_export",
-                        name = "Plot ${state.savedLayers.size + 1}",
-                        colorHex = "#4F46E5",
-                        areaSqMeters = state.activeAreaSqMeters,
-                        perimeterMeters = state.activePerimeterMeters,
-                        points = state.activePoints.map { MeasurementPoint(it.latitude, it.longitude) },
-                    )
-                )
-            }
-        }
-        val overlay = state.activeOverlay
-        if (overlay == null && layersToExport.isEmpty()) {
-            emitMessage("Load an image overlay or measure at least one plot first")
-            return
-        }
-        viewModelScope.launch {
-            repository.overlayStorage.exportKmzFile(
-                overlay = overlay,
-                layers = layersToExport,
-                fileNameBase = overlay?.name ?: "easy_area_plots",
-            ).onSuccess { file ->
-                onFileReady(file)
-            }.onFailure { err ->
-                emitMessage(err.localizedMessage ?: "Failed to export KMZ")
-            }
+            BackupManager.restoreFromZipUri(getApplication(), repository, sourceUri)
+                .onSuccess { summary ->
+                    emitMessage("Restored ${summary.measurementsCount} logs, ${summary.customUnitsCount} units, ${summary.mapsCount} maps")
+                }
+                .onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Backup restore failed")
+                }
         }
     }
 }

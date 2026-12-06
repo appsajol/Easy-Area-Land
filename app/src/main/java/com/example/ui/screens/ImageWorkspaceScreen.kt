@@ -12,6 +12,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -28,6 +29,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -37,7 +39,11 @@ import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Collections
+import androidx.compose.material.icons.rounded.ContentCut
+import androidx.compose.material.icons.rounded.DocumentScanner
 import androidx.compose.material.icons.rounded.Map
+import androidx.compose.material.icons.rounded.PictureAsPdf
+import androidx.compose.material.icons.rounded.PinDrop
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
@@ -90,17 +96,24 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.example.data.LabelColorOption
+import com.example.data.MeasurementMode
+import com.example.data.MeasurementPoint
+import com.example.data.PolygonLayer
 import com.example.data.UserMapModel
 import com.example.data.local.MapImageStorage
 import com.example.domain.AreaUnit
-import com.example.domain.GeoOverlayMath
+import com.example.domain.GeoMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
+import com.example.domain.SplitPlanarPart
 import com.example.domain.UnitRegistry
 import com.example.ui.ImageSessionState
-import com.example.ui.components.DaagLayerDialog
+import com.example.ui.components.ExportReportSheet
 import com.example.ui.components.FloatingMeasurementHud
+import com.example.ui.components.GeoReferencingSheet
 import com.example.ui.components.LayersSheet
+import com.example.ui.components.OcrScannerSheet
+import com.example.ui.components.PlotSplitSheet
 import com.example.ui.components.SaveMeasurementDialog
 import com.example.ui.theme.AmberSoft
 import com.example.ui.theme.AmberWarning
@@ -152,6 +165,8 @@ fun ImageWorkspaceScreen(
     allAreaUnits: List<AreaUnit>,
     labelColor: LabelColorOption,
     imageStorage: MapImageStorage,
+    mapCenterLat: Double,
+    mapCenterLng: Double,
     onOpenGallery: () -> Unit,
     onSelectMap: (UserMapModel) -> Unit,
     onUploadMap: (String, Uri) -> Unit,
@@ -160,17 +175,23 @@ fun ImageWorkspaceScreen(
     onSelectSecondaryUnit: (String) -> Unit,
     onToggleMark: () -> Unit,
     onToggleCalibrate: () -> Unit,
+    onToggleGeoRef: () -> Unit,
+    onUpdateGeoRefCoords: (Int, Double, Double) -> Unit,
+    onClearGeoRef: () -> Unit,
+    onApplyGeoRef: () -> Boolean,
+    onOpenGeoRefOnMap: () -> Unit,
+    onApplySplitParts: (List<SplitPlanarPart>) -> Unit,
     onCanvasTap: (PlanarPoint) -> Unit,
     onMovePoint: (Int, PlanarPoint) -> Unit,
     onConfirmCalibration: (Double) -> Unit,
     onDismissCalibration: () -> Unit,
     onUndo: () -> Unit,
     onClear: () -> Unit,
-    onAddLayer: (String, String) -> Unit,
-    onEditLayer: (String, String, String) -> Unit,
+    onAddLayer: () -> Unit,
     onSelectLayer: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
     onSaveMeasurement: (String) -> Unit,
+    onMessage: (String) -> Unit,
 ) {
     var pendingUploadUri by remember { mutableStateOf<Uri?>(null) }
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -237,7 +258,11 @@ fun ImageWorkspaceScreen(
 
     var showLayersSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
-    var showAddDaagDialog by remember { mutableStateOf(false) }
+    var saveDefaultTitle by remember { mutableStateOf("${activeMap.name.substringBefore(" (")} Plot") }
+    var showGeoRefSheet by remember { mutableStateOf(false) }
+    var showSplitSheet by remember { mutableStateOf(false) }
+    var showExportSheet by remember { mutableStateOf(false) }
+    var showOcrSheet by remember { mutableStateOf(false) }
     var bitmap by remember(activeMap.id, activeMap.localFilePath) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(activeMap.id, activeMap.localFilePath) {
@@ -282,7 +307,7 @@ fun ImageWorkspaceScreen(
             val latestContainerSize by rememberUpdatedState(containerW to containerH)
             val latestImgSize by rememberUpdatedState(imgW to imgH)
             val latestScale by rememberUpdatedState(scale)
-            val latestCanTap by rememberUpdatedState(state.isMarkEnabled || state.isCalibrating)
+            val latestCanTap by rememberUpdatedState(state.isMarkEnabled || state.isCalibrating || state.isGeoRefMode)
             val latestOnCanvasTap by rememberUpdatedState(onCanvasTap)
 
             fun imageToScreen(pt: PlanarPoint): Offset {
@@ -338,9 +363,9 @@ fun ImageWorkspaceScreen(
                             )
                         }
                     }
-                    .pointerInput(activeMap.id, state.isMarkEnabled, state.isCalibrating) {
+                    .pointerInput(activeMap.id, state.isMarkEnabled, state.isCalibrating, state.isGeoRefMode) {
                         detectTapGestures(
-                            onDoubleTap = if (state.isMarkEnabled || state.isCalibrating) {
+                            onDoubleTap = if (state.isMarkEnabled || state.isCalibrating || state.isGeoRefMode) {
                                 null
                             } else {
                                 { tapOffset ->
@@ -446,14 +471,27 @@ fun ImageWorkspaceScreen(
                         drawCircle(color = SurfaceWhite, radius = 14f, center = pt)
                         drawCircle(color = AmberWarning, radius = 10f, center = pt)
                     }
+
+                    // 4-Point Geo-Referencing Control Pins
+                    state.geoRefControlPoints.forEach { cp ->
+                        val gPt = imageToScreen(PlanarPoint(cp.pixelX, cp.pixelY))
+                        drawCircle(color = SurfaceWhite, radius = 15f, center = gPt)
+                        drawCircle(color = CyanAccent, radius = 11f, center = gPt)
+                    }
                 }
 
                 // Floating Edge Distance Labels (in ft)
-                if (state.pixelsPerFoot > 0.0) {
-                    val activeDistances = PlanarMath.segmentDistancesFeet(
+                val activeDistances = when {
+                    state.geoHomography != null && state.activePoints.size >= 2 -> GeoMath.segmentDistancesMeters(
+                        state.activePoints.map { state.geoHomography.pixelToGeo(it) }
+                    ).map { it / UnitRegistry.METERS_PER_FOOT }
+                    state.pixelsPerFoot > 0.0 -> PlanarMath.segmentDistancesFeet(
                         state.activePoints,
                         state.pixelsPerFoot,
                     )
+                    else -> emptyList()
+                }
+                if (activeDistances.isNotEmpty()) {
                     activeDistances.forEachIndexed { idx, ft ->
                         val p1 = imageToScreen(state.activePoints[idx])
                         val p2 = imageToScreen(state.activePoints[(idx + 1) % state.activePoints.size])
@@ -463,10 +501,18 @@ fun ImageWorkspaceScreen(
                             textColor = labelColor.color,
                         )
                     }
+                }
 
+                if (state.pixelsPerFoot > 0.0 || state.geoHomography != null) {
                     state.savedLayers.filter { it.id == state.highlightedLayerId }.forEach { layer ->
                         val pts = layer.points.map { PlanarPoint(it.a, it.b) }
-                        val dists = PlanarMath.segmentDistancesFeet(pts, state.pixelsPerFoot)
+                        val dists = if (state.geoHomography != null) {
+                            GeoMath.segmentDistancesMeters(
+                                pts.map { state.geoHomography.pixelToGeo(it) }
+                            ).map { it / UnitRegistry.METERS_PER_FOOT }
+                        } else {
+                            PlanarMath.segmentDistancesFeet(pts, state.pixelsPerFoot)
+                        }
                         dists.forEachIndexed { idx, ft ->
                             val p1 = imageToScreen(pts[idx])
                             val p2 = imageToScreen(pts[(idx + 1) % pts.size])
@@ -476,22 +522,6 @@ fun ImageWorkspaceScreen(
                                 textColor = labelColor.color,
                             )
                         }
-                    }
-                }
-
-                // Daag / Plot Number Badges on Saved Layers
-                state.savedLayers.forEach { layer ->
-                    val centroid = GeoOverlayMath.polygonCentroid(layer.points)
-                    if (centroid != null && layer.points.size >= 3) {
-                        val screenCenter = imageToScreen(PlanarPoint(centroid.a, centroid.b))
-                        val areaText = UnitRegistry.formatCompact(
-                            UnitRegistry.convertAreaFromSqMeters(layer.areaSqMeters, activeAreaUnit)
-                        )
-                        PolygonLabelBadge(
-                            center = screenCenter,
-                            text = "${layer.shortBadgeLabel()} • $areaText ${activeAreaUnit.symbol}",
-                            isHighlighted = layer.id == state.highlightedLayerId,
-                        )
                     }
                 }
 
@@ -550,63 +580,70 @@ fun ImageWorkspaceScreen(
                 allAreaUnits = allAreaUnits,
                 selectedAreaUnitId = state.selectedAreaUnitId,
                 selectedSecondaryUnitId = state.selectedSecondaryUnitId,
-                isMarkEnabled = state.isMarkEnabled && !state.isCalibrating,
+                isMarkEnabled = state.isMarkEnabled && !state.isCalibrating && !state.isGeoRefMode,
                 isSecondaryToolActive = state.isCalibrating,
                 layerCount = state.layerCount,
-                canUndo = state.activePoints.isNotEmpty() || state.calibrationPoints.isNotEmpty(),
-                canClear = state.activePoints.isNotEmpty() || state.savedLayers.isNotEmpty(),
+                canUndo = state.activePoints.isNotEmpty() || state.calibrationPoints.isNotEmpty() || state.geoRefControlPoints.isNotEmpty(),
+                canClear = state.activePoints.isNotEmpty() || state.savedLayers.isNotEmpty() || state.geoRefControlPoints.isNotEmpty(),
                 onSelectAreaUnit = onSelectAreaUnit,
                 onSelectSecondaryUnit = onSelectSecondaryUnit,
                 onToggleMark = onToggleMark,
                 onSecondaryToolClick = onToggleCalibrate,
-                onSaveClick = { showSaveDialog = true },
-                onLayersClick = { showLayersSheet = true },
-                onAddLayerClick = {
-                    if (state.activePoints.size >= 3) {
-                        showAddDaagDialog = true
-                    } else {
-                        onAddLayer("", "")
-                    }
+                onSaveClick = {
+                    saveDefaultTitle = "${activeMap.name.substringBefore(" (")} Plot"
+                    showSaveDialog = true
                 },
+                onLayersClick = { showLayersSheet = true },
+                onAddLayerClick = onAddLayer,
                 onUndoClick = onUndo,
                 onClearClick = onClear,
             )
 
             Spacer(Modifier.height(8.dp))
 
-            // Scale Calibration Status Pill / Banner
+            // Scale Calibration / GeoRef Status Pill
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Surface(
-                    onClick = onToggleCalibrate,
+                    onClick = if (state.isGeoRefMode) {
+                        { showGeoRefSheet = true }
+                    } else onToggleCalibrate,
                     shape = RoundedCornerShape(999.dp),
                     color = when {
-                        state.isCalibrating -> AmberSoft
-                        state.pixelsPerFoot > 0.0 -> EmeraldSoft
+                        state.isCalibrating || state.isGeoRefMode -> AmberSoft
+                        state.geoHomography != null || state.pixelsPerFoot > 0.0 -> EmeraldSoft
                         else -> AmberSoft
                     },
                     border = BorderStroke(
                         1.dp,
-                        if (!state.isCalibrating && state.pixelsPerFoot > 0.0) EmeraldSuccess else AmberWarning
+                        if (!state.isCalibrating && !state.isGeoRefMode && (state.geoHomography != null || state.pixelsPerFoot > 0.0)) {
+                            EmeraldSuccess
+                        } else AmberWarning
                     ),
                     shadowElevation = 2.dp,
-                    modifier = Modifier.testTag("calibration_status_pill"),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .testTag("calibration_status_pill"),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Icon(
-                            imageVector = Icons.Rounded.Straighten,
+                            imageVector = if (state.isGeoRefMode || state.geoHomography != null) Icons.Rounded.PinDrop else Icons.Rounded.Straighten,
                             contentDescription = "Scale status",
                             tint = SlateInk900,
                             modifier = Modifier.size(14.dp),
                         )
                         Spacer(Modifier.width(6.dp))
                         val statusText = when {
+                            state.isGeoRefMode ->
+                                "Tap 4 corners (${state.geoRefControlPoints.size}/4) • Tap here to Align"
+                            state.geoHomography != null ->
+                                "4-Pt GeoRef Active (RMSE ${UnitRegistry.formatValue(state.geoHomography.rmseMeters, 1)}m)"
                             state.isCalibrating ->
                                 "Tap Point ${state.calibrationPoints.size + 1}/2 on scale bar (1 Chain = 66 ft)"
                             state.pixelsPerFoot > 0.0 ->
@@ -623,6 +660,7 @@ fun ImageWorkspaceScreen(
                         )
                     }
                 }
+                Spacer(Modifier.width(6.dp))
 
                 // Active Map Badge / Gallery Button
                 Surface(
@@ -791,6 +829,44 @@ fun ImageWorkspaceScreen(
                 }
             }
         }
+
+        // Bottom-Left Pro Mouza Survey Action Chips
+        Row(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .padding(start = 12.dp, bottom = 14.dp, end = 120.dp)
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            ImageProActionChip(
+                icon = Icons.Rounded.PinDrop,
+                label = "4-Pt GeoRef",
+                active = state.isGeoRefMode || state.geoHomography != null,
+                testTag = "image_georef_chip",
+                onClick = { showGeoRefSheet = true },
+            )
+            ImageProActionChip(
+                icon = Icons.Rounded.ContentCut,
+                label = "Split",
+                active = showSplitSheet,
+                testTag = "image_split_chip",
+                onClick = { showSplitSheet = true },
+            )
+            ImageProActionChip(
+                icon = Icons.Rounded.PictureAsPdf,
+                label = "PDF/CAD",
+                active = showExportSheet,
+                testTag = "image_export_chip",
+                onClick = { showExportSheet = true },
+            )
+            ImageProActionChip(
+                icon = Icons.Rounded.DocumentScanner,
+                label = "OCR",
+                active = showOcrSheet,
+                testTag = "image_ocr_chip",
+                onClick = { showOcrSheet = true },
+            )
+        }
     }
 
     // Calibration Distance Input Dialog
@@ -869,40 +945,126 @@ fun ImageWorkspaceScreen(
             areaUnit = activeAreaUnit,
             onSelectLayer = onSelectLayer,
             onDeleteLayer = onDeleteLayer,
-            onAddCurrentAsLayer = {
-                showLayersSheet = false
-                if (state.activePoints.size >= 3) {
-                    showAddDaagDialog = true
-                } else {
-                    onAddLayer("", "")
-                }
-            },
+            onAddCurrentAsLayer = onAddLayer,
             onDismiss = { showLayersSheet = false },
-            onEditLayer = { layer, daag, name -> onEditLayer(layer.id, daag, name) },
         )
     }
 
-    if (showAddDaagDialog) {
-        DaagLayerDialog(
-            title = "Add Daag / Plot Layer",
-            initialName = "Dag Layer ${state.savedLayers.size + 1}",
-            onConfirm = { daag, name ->
-                showAddDaagDialog = false
-                onAddLayer(daag, name)
+    if (showGeoRefSheet) {
+        GeoReferencingSheet(
+            controlPoints = state.geoRefControlPoints,
+            activeTransform = state.geoHomography,
+            mapCenterLat = mapCenterLat,
+            mapCenterLng = mapCenterLng,
+            onToggleTapMode = onToggleGeoRef,
+            onUpdatePointCoords = onUpdateGeoRefCoords,
+            onClearPoints = onClearGeoRef,
+            onApplyAlignment = onApplyGeoRef,
+            onOpenOnMap = onOpenGeoRefOnMap,
+            onDismiss = { showGeoRefSheet = false },
+        )
+    }
+
+    if (showSplitSheet) {
+        PlotSplitSheet(
+            isMapMode = false,
+            geoPolygon = emptyList(),
+            planarPolygon = state.activePoints,
+            pixelsPerFoot = state.pixelsPerFoot,
+            areaUnit = activeAreaUnit,
+            onApplyGeoParts = {},
+            onApplyPlanarParts = onApplySplitParts,
+            onDismiss = { showSplitSheet = false },
+        )
+    }
+
+    if (showExportSheet) {
+        val exportLayers = remember(state.savedLayers, state.activePoints) {
+            buildList {
+                addAll(state.savedLayers)
+                if (state.activePoints.size >= 3) {
+                    add(
+                        PolygonLayer(
+                            id = "active_export",
+                            name = "Mouza Plot",
+                            colorHex = "#4F46E5",
+                            areaSqMeters = state.activeAreaSqMeters,
+                            perimeterMeters = state.activePerimeterMeters,
+                            points = state.activePoints.map { MeasurementPoint(it.x, it.y) },
+                        )
+                    )
+                }
+            }
+        }
+        ExportReportSheet(
+            defaultTitle = "${activeMap.name.substringBefore(" (")} Survey",
+            mode = MeasurementMode.IMAGE,
+            layers = exportLayers,
+            areaUnit = activeAreaUnit,
+            pixelsPerFoot = state.pixelsPerFoot,
+            geoHomography = state.geoHomography,
+            onMessage = onMessage,
+            onDismiss = { showExportSheet = false },
+        )
+    }
+
+    if (showOcrSheet) {
+        OcrScannerSheet(
+            onApplyExtractedTitle = { scanned ->
+                saveDefaultTitle = scanned
+                showSaveDialog = true
             },
-            onDismiss = { showAddDaagDialog = false },
+            onMessage = onMessage,
+            onDismiss = { showOcrSheet = false },
         )
     }
 
     if (showSaveDialog) {
         SaveMeasurementDialog(
-            defaultTitle = "${activeMap.name.substringBefore(" (")} Plot",
+            defaultTitle = saveDefaultTitle,
             onConfirm = { title ->
                 showSaveDialog = false
                 onSaveMeasurement(title)
             },
             onDismiss = { showSaveDialog = false },
         )
+    }
+}
+
+@Composable
+private fun ImageProActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    active: Boolean,
+    testTag: String,
+    onClick: () -> Unit,
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(999.dp),
+        color = if (active) IndigoPrimary else SurfaceWhite,
+        border = BorderStroke(1.dp, if (active) IndigoPrimary else SlateBorder),
+        shadowElevation = 3.dp,
+        modifier = Modifier.testTag(testTag),
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = label,
+                tint = if (active) SurfaceWhite else IndigoPrimary,
+                modifier = Modifier.size(14.dp),
+            )
+            Spacer(Modifier.width(4.dp))
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (active) SurfaceWhite else SlateInk900,
+                maxLines = 1,
+            )
+        }
     }
 }
 
@@ -933,34 +1095,6 @@ fun EdgeDistanceBadge(
                 color = textColor,
             ),
             modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp),
-            maxLines = 1,
-        )
-    }
-}
-
-@Composable
-fun PolygonLabelBadge(
-    center: Offset,
-    text: String,
-    isHighlighted: Boolean,
-) {
-    Surface(
-        shape = RoundedCornerShape(999.dp),
-        color = if (isHighlighted) IndigoPrimary else Color(0xD90F172A),
-        border = BorderStroke(1.dp, SurfaceWhite.copy(alpha = 0.8f)),
-        shadowElevation = 3.dp,
-        modifier = Modifier.offset {
-            IntOffset((center.x - 54f).roundToInt(), (center.y - 14f).roundToInt())
-        },
-    ) {
-        Text(
-            text = text,
-            style = TabularReadoutStyle.copy(
-                fontSize = 10.sp,
-                fontWeight = FontWeight.Bold,
-                color = SurfaceWhite,
-            ),
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
             maxLines = 1,
         )
     }

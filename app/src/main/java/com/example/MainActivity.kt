@@ -228,7 +228,7 @@ fun EasyAreaApp(
                         onSetSearching = viewModel::setMapSearching,
                         onMoveCamera = viewModel::moveMapCamera,
                         onCameraIdle = viewModel::updateMapCameraIdle,
-                        onToggleMapType = viewModel::toggleMapType,
+                        onSelectMapType = viewModel::selectMapType,
                         onAddPoint = viewModel::addMapPoint,
                         onMovePoint = viewModel::moveMapPoint,
                         onUndo = viewModel::undoMapPoint,
@@ -237,6 +237,8 @@ fun EasyAreaApp(
                         onEditLayer = viewModel::renameMapLayer,
                         onSelectLayer = viewModel::selectMapLayer,
                         onDeleteLayer = viewModel::deleteMapLayer,
+                        onApplySplitParts = viewModel::applyMapSplitLayers,
+                        onImportGeoLayers = viewModel::importGeoLayersToMap,
                         onSaveMeasurement = viewModel::saveMapMeasurement,
                         onImportImageOverlay = viewModel::importMapOverlayImage,
                         onImportKmlKmz = viewModel::importKmlOrKmzFile,
@@ -261,6 +263,8 @@ fun EasyAreaApp(
                         allAreaUnits = allAreaUnits,
                         labelColor = preferences.labelColor,
                         imageStorage = viewModel.repository.imageStorage,
+                        mapCenterLat = mapState.cameraLat,
+                        mapCenterLng = mapState.cameraLng,
                         onOpenGallery = viewModel::openGallery,
                         onSelectMap = viewModel::openImageMap,
                         onUploadMap = viewModel::uploadUserMap,
@@ -269,6 +273,12 @@ fun EasyAreaApp(
                         onSelectSecondaryUnit = viewModel::setImageSecondaryUnit,
                         onToggleMark = viewModel::toggleImageMarkMode,
                         onToggleCalibrate = viewModel::toggleImageCalibrateMode,
+                        onToggleGeoRef = viewModel::toggleImageGeoRefMode,
+                        onUpdateGeoRefCoords = viewModel::updateGeoRefControlPointCoords,
+                        onClearGeoRef = viewModel::clearGeoRefControlPoints,
+                        onApplyGeoRef = viewModel::applyGeoReferencing,
+                        onOpenGeoRefOnMap = viewModel::openGeoReferencedPlotsOnMap,
+                        onApplySplitParts = viewModel::applyImageSplitLayers,
                         onCanvasTap = viewModel::onImageCanvasTap,
                         onMovePoint = viewModel::moveImagePoint,
                         onConfirmCalibration = viewModel::confirmCalibration,
@@ -280,6 +290,7 @@ fun EasyAreaApp(
                         onSelectLayer = viewModel::selectImageLayer,
                         onDeleteLayer = viewModel::deleteImageLayer,
                         onSaveMeasurement = viewModel::saveImageMeasurement,
+                        onMessage = viewModel::emitMessage,
                     )
 
                     AppTab.SHAPES -> ShapesScreen(
@@ -298,7 +309,9 @@ fun EasyAreaApp(
                         allAreaUnits = allAreaUnits,
                         preferredUnitId = preferences.preferredUnitId,
                         onViewDetails = viewModel::restoreMeasurementToWorkspace,
+                        onImportGeoLayers = viewModel::importGeoLayersToMap,
                         onDeleteMeasurement = viewModel::deleteMeasurement,
+                        onMessage = viewModel::emitMessage,
                     )
 
                     AppTab.SETTINGS -> SettingsScreen(
@@ -312,6 +325,8 @@ fun EasyAreaApp(
                         onAddCustomUnit = viewModel::addCustomUnit,
                         onDeleteCustomUnit = viewModel::deleteCustomUnit,
                         onManualSyncClick = viewModel::triggerManualCloudSync,
+                        onExportBackupZip = viewModel::exportBackupZip,
+                        onImportBackupZip = viewModel::importBackupZip,
                         onBeforeSignOut = viewModel::stopSyncBeforeSignOut,
                         onMessage = viewModel::emitMessage,
                     )
