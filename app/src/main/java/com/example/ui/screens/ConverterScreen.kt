@@ -22,8 +22,6 @@ import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.SwapVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -46,6 +44,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.AreaUnit
 import com.example.domain.UnitRegistry
+import com.example.ui.components.InWindowPickerController
+import com.example.ui.components.InWindowPickerHost
+import com.example.ui.components.LocalInWindowPicker
+import com.example.ui.components.PickerOption
+import com.example.ui.components.rememberInWindowPickerController
 import com.example.ui.theme.DaylightHeroBrush
 import com.example.ui.theme.DaylightScreenBrush
 import com.example.ui.theme.IndigoDark
@@ -77,14 +80,18 @@ fun ConverterScreen(
     val convertedVal = UnitRegistry.convertArea(inputVal, fromUnit, toUnit)
     val oneUnitRatio = UnitRegistry.convertArea(1.0, fromUnit, toUnit)
     val totalSqMeters = inputVal * fromUnit.sqMetersFactor
+    val ambientPicker = LocalInWindowPicker.current
+    val localPicker = if (ambientPicker == null) rememberInWindowPickerController() else null
+    val activePicker = ambientPicker ?: localPicker!!
 
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(DaylightScreenBrush)
-            .verticalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 14.dp),
-    ) {
+    Box(modifier = Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(DaylightScreenBrush)
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+        ) {
         Text(
             text = "Land Unit Converter",
             style = MaterialTheme.typography.headlineSmall,
@@ -128,6 +135,7 @@ fun ConverterScreen(
                         label = "From",
                         selectedUnit = fromUnit,
                         units = allAreaUnits,
+                        picker = activePicker,
                         onSelect = { fromUnitId = it.id },
                         modifier = Modifier.weight(1f),
                         testTag = "converter_from_dropdown",
@@ -154,6 +162,7 @@ fun ConverterScreen(
                         label = "To",
                         selectedUnit = toUnit,
                         units = allAreaUnits,
+                        picker = activePicker,
                         onSelect = { toUnitId = it.id },
                         modifier = Modifier.weight(1f),
                         testTag = "converter_to_dropdown",
@@ -258,6 +267,11 @@ fun ConverterScreen(
                 }
             }
         }
+        }
+
+        if (localPicker != null) {
+            InWindowPickerHost(controller = localPicker)
+        }
     }
 }
 
@@ -266,71 +280,60 @@ private fun UnitDropdownSelector(
     label: String,
     selectedUnit: AreaUnit,
     units: List<AreaUnit>,
+    picker: InWindowPickerController,
     onSelect: (AreaUnit) -> Unit,
     modifier: Modifier = Modifier,
     testTag: String,
 ) {
-    var expanded by remember { mutableStateOf(false) }
-
     Column(modifier = modifier) {
         Text(label, style = MaterialTheme.typography.labelMedium, color = SlateInk500)
         Spacer(Modifier.height(4.dp))
-        Box {
-            Surface(
-                onClick = { expanded = true },
-                shape = RoundedCornerShape(12.dp),
-                color = IndigoSoft,
-                border = BorderStroke(1.dp, IndigoLightContainer),
+        Surface(
+            onClick = {
+                picker.show(
+                    title = "Select $label Unit",
+                    subtitle = "Choose area unit for conversion",
+                    options = units.map { unit ->
+                        PickerOption(
+                            id = unit.id,
+                            title = unit.name,
+                            badge = unit.symbol,
+                            subtitle = if (unit.isCustom) "Custom unit" else "",
+                        )
+                    },
+                    selectedId = selectedUnit.id,
+                    onSelect = { selectedId ->
+                        units.firstOrNull { it.id == selectedId }?.let(onSelect)
+                    },
+                )
+            },
+            shape = RoundedCornerShape(12.dp),
+            color = IndigoSoft,
+            border = BorderStroke(1.dp, IndigoLightContainer),
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag(testTag),
+        ) {
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .testTag(testTag),
+                    .padding(horizontal = 12.dp, vertical = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = selectedUnit.name,
-                            style = MaterialTheme.typography.titleSmall,
-                            color = SlateInk900,
-                            maxLines = 1,
-                        )
-                        Text(
-                            text = selectedUnit.symbol,
-                            style = TabularReadoutStyle.copy(fontSize = 11.sp, color = IndigoPrimary),
-                        )
-                    }
-                    Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = IndigoPrimary)
-                }
-            }
-
-            DropdownMenu(
-                expanded = expanded,
-                onDismissRequest = { expanded = false },
-                containerColor = SurfaceWhite,
-            ) {
-                units.forEach { unit ->
-                    DropdownMenuItem(
-                        text = {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                            ) {
-                                Text(unit.name)
-                                Spacer(Modifier.width(12.dp))
-                                Text(unit.symbol, color = IndigoPrimary, fontWeight = FontWeight.SemiBold)
-                            }
-                        },
-                        onClick = {
-                            onSelect(unit)
-                            expanded = false
-                        },
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = selectedUnit.name,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = SlateInk900,
+                        maxLines = 1,
+                    )
+                    Text(
+                        text = selectedUnit.symbol,
+                        style = TabularReadoutStyle.copy(fontSize = 11.sp, color = IndigoPrimary),
                     )
                 }
+                Icon(Icons.Rounded.ExpandMore, contentDescription = null, tint = IndigoPrimary)
             }
         }
     }

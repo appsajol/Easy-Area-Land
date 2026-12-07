@@ -52,8 +52,6 @@ import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.ZoomIn
 import androidx.compose.material.icons.rounded.ZoomOut
 import androidx.compose.material3.CircularProgressIndicator
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -82,6 +80,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -118,10 +117,13 @@ import com.example.ui.components.ExportReportSheet
 import com.example.ui.components.FloatingMeasurementHud
 import com.example.ui.components.GeoImageOverlay
 import com.example.ui.components.LayersSheet
+import com.example.ui.components.LocalInWindowPicker
 import com.example.ui.components.MapOverlayAdjustCard
+import com.example.ui.components.PickerOption
 import com.example.ui.components.MapOverlayManagerSheet
 import com.example.ui.components.OcrScannerSheet
 import com.example.ui.components.OfflineMapManagerSheet
+import com.example.ui.components.PinEditOverlay
 import com.example.ui.components.PlotSplitSheet
 import com.example.ui.components.SaveMeasurementDialog
 import com.example.ui.components.WalkGnssPanel
@@ -284,12 +286,15 @@ fun MapWorkspaceScreen(
     onSelectMapType: (MapLayerType) -> Unit,
     onAddPoint: (GeoPoint) -> Unit,
     onMovePoint: (Int, GeoPoint) -> Unit,
+    onInsertPoint: (Int, GeoPoint) -> Unit,
+    onRemovePoint: (Int) -> Unit,
     onUndo: () -> Unit,
     onClear: () -> Unit,
     onAddLayer: () -> Unit,
     onEditLayer: (PolygonLayer, String, String) -> Unit,
     onSelectLayer: (String) -> Unit,
     onDeleteLayer: (String) -> Unit,
+    onEditLayerPins: (String) -> Unit,
     onApplySplitParts: (List<SplitGeoPart>) -> Unit,
     onImportGeoLayers: (List<PolygonLayer>) -> Unit,
     onSaveMeasurement: (String) -> Unit,
@@ -311,6 +316,7 @@ fun MapWorkspaceScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val inWindowPicker = LocalInWindowPicker.current
 
     // Initialize OSMDroid cache inside app cacheDir (zero storage permissions needed)
     remember(context) {
@@ -367,12 +373,22 @@ fun MapWorkspaceScreen(
     val latestIsMarkEnabled by rememberUpdatedState(state.isMarkEnabled)
     val latestOnAddPoint by rememberUpdatedState(onAddPoint)
     val latestOnMovePoint by rememberUpdatedState(onMovePoint)
+    val latestOnInsertPoint by rememberUpdatedState(onInsertPoint)
+    val latestOnRemovePoint by rememberUpdatedState(onRemovePoint)
     val latestOnSelectLayer by rememberUpdatedState(onSelectLayer)
     val latestOnCameraIdle by rememberUpdatedState(onCameraIdle)
     val latestOnUpdateOverlayTransform by rememberUpdatedState(onUpdateOverlayTransform)
 
     var projectionTick by remember { mutableIntStateOf(0) }
     var isDraggingMarker by remember { mutableStateOf(false) }
+    var selectedPinIndex by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(state.activePoints.size) {
+        val sel = selectedPinIndex
+        if (sel != null && sel !in state.activePoints.indices) {
+            selectedPinIndex = state.activePoints.indices.lastOrNull()
+        }
+    }
 
     val overlayBitmaps = remember { mutableStateMapOf<String, Bitmap>() }
     val geoOverlayInstances = remember { mutableMapOf<String, GeoImageOverlay>() }
@@ -391,6 +407,48 @@ fun MapWorkspaceScreen(
     }
 
     val pinDrawable = remember(context) { createCornerPinDrawable(context) }
+    val activeGeometryHolder = remember {
+        object {
+            var polygon: OsmPolygon? = null
+            var polyline: OsmPolyline? = null
+        }
+    }
+    val pinEditOverlay = remember(context) {
+        PinEditOverlay(
+            context = context,
+            onMovePoint = { idx, geo ->
+                latestOnMovePoint(idx, geo)
+                projectionTick++
+            },
+            onInsertPoint = { idx, geo ->
+                latestOnInsertPoint(idx, geo)
+                projectionTick++
+            },
+            onDeletePoint = { idx ->
+                latestOnRemovePoint(idx)
+                projectionTick++
+            },
+            onSelectPin = { idx ->
+                selectedPinIndex = idx
+            },
+            onDragStateChanged = { dragging ->
+                isDraggingMarker = dragging
+            },
+            onRequestPolygonRedraw = { pts ->
+                val osmPts = pts.map { OsmGeoPoint(it.latitude, it.longitude) }
+                if (osmPts.size >= 3) {
+                    val poly = activeGeometryHolder.polygon
+                    if (poly != null) {
+                        poly.points = osmPts
+                    } else {
+                        activeGeometryHolder.polyline?.setPoints(osmPts + osmPts.first())
+                    }
+                } else if (osmPts.size == 2) {
+                    activeGeometryHolder.polyline?.setPoints(osmPts)
+                }
+            },
+        )
+    }
     val satelliteLabelsOverlay = remember(context) {
         val provider = MapTileProviderBasic(context, EsriReferenceLabelsSource)
         TilesOverlay(provider, context).apply {
@@ -664,41 +722,12 @@ fun MapWorkspaceScreen(
             null
         }
 
-        // Draggable Corner Markers
-        val activeMarkers = mutableListOf<OsmMarker>()
-        state.activePoints.forEachIndexed { index, pt ->
-            val marker = OsmMarker(mapView).apply {
-                position = OsmGeoPoint(pt.latitude, pt.longitude)
-                setAnchor(OsmMarker.ANCHOR_CENTER, OsmMarker.ANCHOR_CENTER)
-                isDraggable = true
-                title = "Corner ${index + 1}"
-                icon = pinDrawable
-                setOnMarkerDragListener(object : OsmMarker.OnMarkerDragListener {
-                    override fun onMarkerDragStart(marker: OsmMarker) {
-                        isDraggingMarker = true
-                    }
+        activeGeometryHolder.polygon = activePolygonOverlay
+        activeGeometryHolder.polyline = activePolylineOverlay
 
-                    override fun onMarkerDrag(marker: OsmMarker) {
-                        val pos = marker.position
-                        val updatedPts = activeMarkers.map { it.position }
-                        activePolygonOverlay?.points = updatedPts
-                        activePolylineOverlay?.setPoints(updatedPts)
-                        latestOnMovePoint(index, GeoPoint(pos.latitude, pos.longitude))
-                        projectionTick++
-                        mapView.invalidate()
-                    }
-
-                    override fun onMarkerDragEnd(marker: OsmMarker) {
-                        val pos = marker.position
-                        latestOnMovePoint(index, GeoPoint(pos.latitude, pos.longitude))
-                        isDraggingMarker = false
-                        projectionTick++
-                    }
-                })
-            }
-            activeMarkers.add(marker)
-            overlays.add(marker)
-        }
+        // Interactive 1-finger Corner Pins & Edge Midpoint '+' Handles
+        pinEditOverlay.updatePoints(state.activePoints, selectedPinIndex)
+        overlays.add(pinEditOverlay)
 
         if (hasLocationPermission) {
             overlays.add(myLocationOverlay)
@@ -706,6 +735,13 @@ fun MapWorkspaceScreen(
 
         mapView.invalidate()
         projectionTick++
+    }
+
+    LaunchedEffect(selectedPinIndex, state.activePoints) {
+        if (!pinEditOverlay.isActivelyDragging()) {
+            pinEditOverlay.updatePoints(state.activePoints, selectedPinIndex)
+            mapView.invalidate()
+        }
     }
 
     fun performGeocodeSearch() {
@@ -726,7 +762,6 @@ fun MapWorkspaceScreen(
     var showLayersSheet by remember { mutableStateOf(false) }
     var showSaveDialog by remember { mutableStateOf(false) }
     var saveDefaultTitle by remember { mutableStateOf("GPS Plot Survey") }
-    var showLayerPickerMenu by remember { mutableStateOf(false) }
     var showWalkGnssPanel by remember { mutableStateOf(false) }
     var showSplitSheet by remember { mutableStateOf(false) }
     var showOfflineSheet by remember { mutableStateOf(false) }
@@ -855,10 +890,12 @@ fun MapWorkspaceScreen(
         )
 
         // Screen-projected midpoint edge distance badges (xx.x ft)
+        val density = LocalDensity.current
         val currentTick = projectionTick
         val projection = mapView.projection
         if (currentTick >= 0 && projection != null && mapView.width > 0 && mapView.height > 0) {
             val reusablePoint = remember { Point() }
+            val activeLabelLiftPx = with(density) { 20.dp.toPx() }
             val activeDistances = GeoMath.segmentDistancesMeters(state.activePoints)
             activeDistances.forEachIndexed { idx, meters ->
                 val p1 = state.activePoints[idx]
@@ -866,7 +903,7 @@ fun MapWorkspaceScreen(
                 val mid = GeoMath.midpoint(p1, p2)
                 projection.toPixels(OsmGeoPoint(mid.latitude, mid.longitude), reusablePoint)
                 EdgeDistanceBadge(
-                    midpoint = Offset(reusablePoint.x.toFloat(), reusablePoint.y.toFloat()),
+                    midpoint = Offset(reusablePoint.x.toFloat(), reusablePoint.y.toFloat() - activeLabelLiftPx),
                     text = "${UnitRegistry.formatValue(meters / UnitRegistry.METERS_PER_FOOT, 1)} ft",
                     textColor = labelColor.color,
                 )
@@ -1259,53 +1296,46 @@ fun MapWorkspaceScreen(
                 }
             }
 
-            Box {
-                Surface(
-                    onClick = { showLayerPickerMenu = true },
-                    shape = RoundedCornerShape(12.dp),
-                    color = SurfaceWhite,
-                    border = BorderStroke(1.dp, SlateBorder),
-                    shadowElevation = 4.dp,
-                    modifier = Modifier.testTag("map_layer_switch"),
+            Surface(
+                onClick = {
+                    inWindowPicker?.show(
+                        title = "Map Tile Layer",
+                        subtitle = "Free OpenStreetMap, Esri Imagery & Topo sources",
+                        options = MapLayerType.entries.map { option ->
+                            PickerOption(
+                                id = option.name,
+                                title = option.label,
+                                subtitle = option.attribution,
+                            )
+                        },
+                        selectedId = mapLayerType.name,
+                        onSelect = { selectedName ->
+                            MapLayerType.entries.firstOrNull { it.name == selectedName }?.let(onSelectMapType)
+                        },
+                    )
+                },
+                shape = RoundedCornerShape(12.dp),
+                color = SurfaceWhite,
+                border = BorderStroke(1.dp, SlateBorder),
+                shadowElevation = 4.dp,
+                modifier = Modifier.testTag("map_layer_switch"),
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Layers,
-                            contentDescription = "Select map tile layer",
-                            tint = IndigoPrimary,
-                            modifier = Modifier.size(18.dp),
-                        )
-                        Spacer(Modifier.width(6.dp))
-                        Text(
-                            text = mapLayerType.label,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = SlateInk900,
-                        )
-                    }
-                }
-
-                DropdownMenu(
-                    expanded = showLayerPickerMenu,
-                    onDismissRequest = { showLayerPickerMenu = false },
-                ) {
-                    MapLayerType.entries.forEach { layerOption ->
-                        DropdownMenuItem(
-                            text = {
-                                Text(
-                                    text = layerOption.label,
-                                    fontWeight = if (layerOption == mapLayerType) FontWeight.Bold else FontWeight.Normal,
-                                    color = if (layerOption == mapLayerType) IndigoPrimary else SlateInk900,
-                                )
-                            },
-                            onClick = {
-                                showLayerPickerMenu = false
-                                onSelectMapType(layerOption)
-                            },
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.Layers,
+                        contentDescription = "Select map tile layer",
+                        tint = IndigoPrimary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = mapLayerType.label,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = SlateInk900,
+                    )
                 }
             }
 
@@ -1399,6 +1429,10 @@ fun MapWorkspaceScreen(
             onAddCurrentAsLayer = onAddLayer,
             onDismiss = { showLayersSheet = false },
             onEditLayer = onEditLayer,
+            onEditLayerPins = { layerId ->
+                selectedPinIndex = null
+                onEditLayerPins(layerId)
+            },
         )
     }
 

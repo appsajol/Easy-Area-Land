@@ -31,6 +31,7 @@ import com.example.domain.GeoOverlayMath
 import com.example.domain.GeoPoint
 import com.example.domain.GeoReferencingMath
 import com.example.domain.KmlKmzCodec
+import com.example.domain.PinAdjustMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
 import com.example.domain.SplitGeoPart
@@ -82,6 +83,7 @@ data class MapSessionState(
     val activeOverlayId: String? = null,
     val isOverlayAdjustOpen: Boolean = false,
     val kmlPlacemarks: List<KmlPlacemarkOverlay> = emptyList(),
+    val editingLayerTemplate: PolygonLayer? = null,
 ) {
     val activeAreaSqMeters: Double
         get() = GeoMath.sphericalPolygonAreaSqMeters(activePoints)
@@ -113,6 +115,7 @@ data class ImageSessionState(
     val geoHomography: GeoHomographyTransform? = null,
     val selectedAreaUnitId: String = "shotok",
     val selectedSecondaryUnitId: String = "ft",
+    val editingLayerTemplate: PolygonLayer? = null,
 ) {
     val activeAreaSqMeters: Double
         get() = if (geoHomography != null && activePoints.size >= 3) {
@@ -325,6 +328,64 @@ class EasyAreaViewModel(
         }
     }
 
+    fun insertMapPoint(insertIndex: Int, point: GeoPoint) {
+        _mapState.update { state ->
+            state.copy(
+                activePoints = PinAdjustMath.insertPointAt(state.activePoints, insertIndex, point),
+                highlightedLayerId = null,
+            )
+        }
+    }
+
+    fun removeMapPoint(index: Int) {
+        _mapState.update { state ->
+            if (index !in state.activePoints.indices) return@update state
+            state.copy(activePoints = PinAdjustMath.removePointAt(state.activePoints, index))
+        }
+    }
+
+    fun loadMapLayerForEdit(layerId: String) {
+        var loadedName: String? = null
+        _mapState.update { state ->
+            val target = state.savedLayers.firstOrNull { it.id == layerId } ?: return@update state
+            loadedName = target.displayLabel()
+            val remainingLayers = state.savedLayers.filterNot { it.id == layerId }.toMutableList()
+            if (state.activePoints.size >= 3) {
+                val tpl = state.editingLayerTemplate
+                val nextIdx = remainingLayers.size + 1
+                val color = LayerPalette[(nextIdx - 1) % LayerPalette.size]
+                val hex = tpl?.colorHex ?: String.format(
+                    "#%06X",
+                    0xFFFFFF and (
+                        ((color.red * 255).toInt() shl 16) or
+                            ((color.green * 255).toInt() shl 8) or
+                            (color.blue * 255).toInt()
+                        ),
+                )
+                remainingLayers.add(
+                    PolygonLayer(
+                        id = tpl?.id ?: "layer_${UUID.randomUUID().toString().take(8)}",
+                        name = tpl?.name ?: "Plot $nextIdx",
+                        daagNumber = tpl?.daagNumber.orEmpty(),
+                        colorHex = hex,
+                        areaSqMeters = state.activeAreaSqMeters,
+                        perimeterMeters = state.activePerimeterMeters,
+                        points = state.activePoints.map { MeasurementPoint(it.latitude, it.longitude) },
+                    )
+                )
+            }
+            state.copy(
+                savedLayers = remainingLayers,
+                activePoints = target.points.map { GeoPoint(it.a, it.b) },
+                highlightedLayerId = null,
+                editingLayerTemplate = target,
+            )
+        }
+        loadedName?.let { name ->
+            emitMessage("Editing \"$name\" pins — drag corners or tap + to adjust")
+        }
+    }
+
     fun undoMapPoint() {
         _mapState.update { state ->
             if (state.activePoints.isEmpty()) return@update state
@@ -334,7 +395,12 @@ class EasyAreaViewModel(
 
     fun clearMapSession() {
         _mapState.update {
-            it.copy(activePoints = emptyList(), savedLayers = emptyList(), highlightedLayerId = null)
+            it.copy(
+                activePoints = emptyList(),
+                savedLayers = emptyList(),
+                highlightedLayerId = null,
+                editingLayerTemplate = null,
+            )
         }
     }
 
@@ -345,13 +411,15 @@ class EasyAreaViewModel(
                 return@update state
             }
             val nextIdx = state.savedLayers.size + 1
+            val tpl = state.editingLayerTemplate
             val color = LayerPalette[(nextIdx - 1) % LayerPalette.size]
-            val hex = String.format("#%06X", 0xFFFFFF and color.value.toInt().let {
+            val hex = tpl?.colorHex ?: String.format("#%06X", 0xFFFFFF and color.value.toInt().let {
                 ((color.red * 255).toInt() shl 16) or ((color.green * 255).toInt() shl 8) or (color.blue * 255).toInt()
             })
             val newLayer = PolygonLayer(
-                id = "layer_${UUID.randomUUID().toString().take(8)}",
-                name = "Plot $nextIdx",
+                id = tpl?.id ?: "layer_${UUID.randomUUID().toString().take(8)}",
+                name = tpl?.name ?: "Plot $nextIdx",
+                daagNumber = tpl?.daagNumber.orEmpty(),
                 colorHex = hex,
                 areaSqMeters = state.activeAreaSqMeters,
                 perimeterMeters = state.activePerimeterMeters,
@@ -361,6 +429,7 @@ class EasyAreaViewModel(
                 savedLayers = state.savedLayers + newLayer,
                 activePoints = emptyList(),
                 highlightedLayerId = newLayer.id,
+                editingLayerTemplate = null,
             )
         }
     }
@@ -840,6 +909,7 @@ class EasyAreaViewModel(
                 geoRefControlPoints = emptyList(),
                 geoHomography = null,
                 pixelsPerFoot = map.calibrationPxPerFoot,
+                editingLayerTemplate = null,
             )
         }
     }
@@ -944,6 +1014,15 @@ class EasyAreaViewModel(
             if (index !in state.geoRefControlPoints.indices) return@update state
             val list = state.geoRefControlPoints.toMutableList()
             list[index] = list[index].copy(latitude = latitude, longitude = longitude)
+            state.copy(geoRefControlPoints = list)
+        }
+    }
+
+    fun moveGeoRefControlPointPixel(index: Int, updated: PlanarPoint) {
+        _imageState.update { state ->
+            if (index !in state.geoRefControlPoints.indices) return@update state
+            val list = state.geoRefControlPoints.toMutableList()
+            list[index] = list[index].copy(pixelX = updated.x, pixelY = updated.y)
             state.copy(geoRefControlPoints = list)
         }
     }
@@ -1115,6 +1194,72 @@ class EasyAreaViewModel(
         }
     }
 
+    fun insertImagePoint(insertIndex: Int, point: PlanarPoint) {
+        _imageState.update { state ->
+            state.copy(
+                activePoints = PinAdjustMath.insertPointAt(state.activePoints, insertIndex, point),
+                highlightedLayerId = null,
+            )
+        }
+    }
+
+    fun removeImagePoint(index: Int) {
+        _imageState.update { state ->
+            if (index !in state.activePoints.indices) return@update state
+            state.copy(activePoints = PinAdjustMath.removePointAt(state.activePoints, index))
+        }
+    }
+
+    fun moveCalibrationPoint(index: Int, updated: PlanarPoint) {
+        _imageState.update { state ->
+            if (index !in state.calibrationPoints.indices) return@update state
+            val list = state.calibrationPoints.toMutableList()
+            list[index] = updated
+            val pxDist = if (list.size == 2) PlanarMath.pixelDistance(list[0], list[1]) else state.pendingCalibrationPixelDist
+            state.copy(calibrationPoints = list, pendingCalibrationPixelDist = pxDist)
+        }
+    }
+
+    fun loadImageLayerForEdit(layerId: String) {
+        var loadedName: String? = null
+        _imageState.update { state ->
+            val target = state.savedLayers.firstOrNull { it.id == layerId } ?: return@update state
+            loadedName = target.displayLabel()
+            val remainingLayers = state.savedLayers.filterNot { it.id == layerId }.toMutableList()
+            if (state.activePoints.size >= 3) {
+                val tpl = state.editingLayerTemplate
+                val nextIdx = remainingLayers.size + 1
+                val color = LayerPalette[(nextIdx - 1) % LayerPalette.size]
+                val hex = tpl?.colorHex ?: String.format(
+                    "#%02X%02X%02X",
+                    (color.red * 255).toInt(),
+                    (color.green * 255).toInt(),
+                    (color.blue * 255).toInt(),
+                )
+                remainingLayers.add(
+                    PolygonLayer(
+                        id = tpl?.id ?: "layer_${UUID.randomUUID().toString().take(8)}",
+                        name = tpl?.name ?: "Dag Layer $nextIdx",
+                        daagNumber = tpl?.daagNumber.orEmpty(),
+                        colorHex = hex,
+                        areaSqMeters = state.activeAreaSqMeters,
+                        perimeterMeters = state.activePerimeterMeters,
+                        points = state.activePoints.map { MeasurementPoint(it.x, it.y) },
+                    )
+                )
+            }
+            state.copy(
+                savedLayers = remainingLayers,
+                activePoints = target.points.map { PlanarPoint(it.a, it.b) },
+                highlightedLayerId = null,
+                editingLayerTemplate = target,
+            )
+        }
+        loadedName?.let { name ->
+            emitMessage("Editing \"$name\" pins — drag corners or tap + to adjust")
+        }
+    }
+
     fun undoImagePoint() {
         _imageState.update { state ->
             if (state.isGeoRefMode && state.geoRefControlPoints.isNotEmpty()) {
@@ -1137,6 +1282,7 @@ class EasyAreaViewModel(
                 pendingCalibrationPixelDist = null,
                 geoRefControlPoints = emptyList(),
                 geoHomography = null,
+                editingLayerTemplate = null,
             )
         }
     }
@@ -1148,16 +1294,18 @@ class EasyAreaViewModel(
                 return@update state
             }
             val nextIdx = state.savedLayers.size + 1
+            val tpl = state.editingLayerTemplate
             val color = LayerPalette[(nextIdx - 1) % LayerPalette.size]
-            val hex = String.format(
+            val hex = tpl?.colorHex ?: String.format(
                 "#%02X%02X%02X",
                 (color.red * 255).toInt(),
                 (color.green * 255).toInt(),
                 (color.blue * 255).toInt(),
             )
             val newLayer = PolygonLayer(
-                id = "layer_${UUID.randomUUID().toString().take(8)}",
-                name = "Dag Layer $nextIdx",
+                id = tpl?.id ?: "layer_${UUID.randomUUID().toString().take(8)}",
+                name = tpl?.name ?: "Dag Layer $nextIdx",
+                daagNumber = tpl?.daagNumber.orEmpty(),
                 colorHex = hex,
                 areaSqMeters = state.activeAreaSqMeters,
                 perimeterMeters = state.activePerimeterMeters,
@@ -1167,6 +1315,7 @@ class EasyAreaViewModel(
                 savedLayers = state.savedLayers + newLayer,
                 activePoints = emptyList(),
                 highlightedLayerId = newLayer.id,
+                editingLayerTemplate = null,
             )
         }
     }

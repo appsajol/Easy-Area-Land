@@ -41,6 +41,7 @@ import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -59,6 +60,9 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.data.auth.GoogleAuthManager
 import com.example.ui.AppTab
 import com.example.ui.EasyAreaViewModel
+import com.example.ui.components.InWindowPickerHost
+import com.example.ui.components.LocalInWindowPicker
+import com.example.ui.components.rememberInWindowPickerController
 import com.example.ui.screens.ConverterScreen
 import com.example.ui.screens.ImageWorkspaceScreen
 import com.example.ui.screens.LogsScreen
@@ -116,6 +120,7 @@ fun EasyAreaApp(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
+    val pickerController = rememberInWindowPickerController()
 
     val activeTab by viewModel.activeTab.collectAsStateWithLifecycle()
     val authUser by viewModel.authUser.collectAsStateWithLifecycle()
@@ -128,6 +133,10 @@ fun EasyAreaApp(
     val mapState by viewModel.mapState.collectAsStateWithLifecycle()
     val imageState by viewModel.imageState.collectAsStateWithLifecycle()
     val activeImageMap by viewModel.activeImageMap.collectAsStateWithLifecycle()
+
+    LaunchedEffect(activeTab) {
+        pickerController.dismiss()
+    }
 
     // Silent auto-sign-in check on startup for returning Google users
     LaunchedEffect(Unit) {
@@ -146,13 +155,15 @@ fun EasyAreaApp(
     }
 
     // Back press on secondary tabs returns to default Image workspace
-    BackHandler(enabled = activeTab != AppTab.IMAGE) {
+    BackHandler(enabled = activeTab != AppTab.IMAGE && pickerController.activeRequest == null) {
         viewModel.selectTab(AppTab.IMAGE)
     }
 
-    Scaffold(
-        containerColor = SlateBackground,
-        contentWindowInsets = WindowInsets.safeDrawing,
+    CompositionLocalProvider(LocalInWindowPicker provides pickerController) {
+        Box(modifier = Modifier.fillMaxSize()) {
+            Scaffold(
+                containerColor = SlateBackground,
+                contentWindowInsets = WindowInsets.safeDrawing,
         snackbarHost = { SnackbarHost(hostState = snackbarHostState) },
         bottomBar = {
             Column {
@@ -231,12 +242,15 @@ fun EasyAreaApp(
                         onSelectMapType = viewModel::selectMapType,
                         onAddPoint = viewModel::addMapPoint,
                         onMovePoint = viewModel::moveMapPoint,
+                        onInsertPoint = viewModel::insertMapPoint,
+                        onRemovePoint = viewModel::removeMapPoint,
                         onUndo = viewModel::undoMapPoint,
                         onClear = viewModel::clearMapSession,
                         onAddLayer = viewModel::addMapLayer,
                         onEditLayer = viewModel::renameMapLayer,
                         onSelectLayer = viewModel::selectMapLayer,
                         onDeleteLayer = viewModel::deleteMapLayer,
+                        onEditLayerPins = viewModel::loadMapLayerForEdit,
                         onApplySplitParts = viewModel::applyMapSplitLayers,
                         onImportGeoLayers = viewModel::importGeoLayersToMap,
                         onSaveMeasurement = viewModel::saveMapMeasurement,
@@ -281,6 +295,11 @@ fun EasyAreaApp(
                         onApplySplitParts = viewModel::applyImageSplitLayers,
                         onCanvasTap = viewModel::onImageCanvasTap,
                         onMovePoint = viewModel::moveImagePoint,
+                        onInsertPoint = viewModel::insertImagePoint,
+                        onRemovePoint = viewModel::removeImagePoint,
+                        onMoveCalibrationPoint = viewModel::moveCalibrationPoint,
+                        onMoveGeoRefPoint = viewModel::moveGeoRefControlPointPixel,
+                        onEditLayerPins = viewModel::loadImageLayerForEdit,
                         onConfirmCalibration = viewModel::confirmCalibration,
                         onDismissCalibration = viewModel::dismissCalibrationDialog,
                         onUndo = viewModel::undoImagePoint,
@@ -332,6 +351,10 @@ fun EasyAreaApp(
                     )
                 }
             }
+        }
+    }
+
+            InWindowPickerHost(controller = pickerController)
         }
     }
 }

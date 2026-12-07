@@ -11,6 +11,7 @@ import com.example.domain.GeoPoint
 import com.example.domain.GeoReferencingMath
 import com.example.domain.KmlKmzCodec
 import com.example.domain.NmeaParser
+import com.example.domain.PinAdjustMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
 import com.example.domain.PlotSplitter
@@ -255,5 +256,29 @@ class MeasurementMathTest {
         assertEquals(1, parsed.placemarks.size)
         assertEquals("412", parsed.placemarks.first().daagNumber)
         assertEquals(3, parsed.placemarks.first().points.size)
+    }
+
+    @Test
+    fun pinAdjustMath_nudgesInsertsAndRemovesPointsAccurately() {
+        val start = PlanarPoint(10.0, 20.0)
+        val nudged = PinAdjustMath.nudgePlanarPoint(start, dx = -15.0, dy = 25.0, maxWidth = 100.0, maxHeight = 100.0)
+        assertEquals(0.0, nudged.x, 1e-6)
+        assertEquals(45.0, nudged.y, 1e-6)
+
+        val mid = PinAdjustMath.planarMidpoint(PlanarPoint(0.0, 0.0), PlanarPoint(100.0, 50.0))
+        assertEquals(50.0, mid.x, 1e-6)
+        assertEquals(25.0, mid.y, 1e-6)
+
+        val originGeo = GeoPoint(23.8103, 90.4125)
+        val movedEast = PinAdjustMath.nudgeGeoPointByMeters(originGeo, eastMeters = 10.0, northMeters = 0.0)
+        val eastDist = GeoMath.haversineDistanceMeters(originGeo, movedEast)
+        assertEquals(10.0, eastDist, 0.1)
+        assertTrue(movedEast.longitude > originGeo.longitude)
+
+        val initial = listOf("p1", "p2", "p3")
+        val inserted = PinAdjustMath.insertPointAt(initial, 1, "p1.5")
+        assertEquals(listOf("p1", "p1.5", "p2", "p3"), inserted)
+        val removed = PinAdjustMath.removePointAt(inserted, 2)
+        assertEquals(listOf("p1", "p1.5", "p3"), removed)
     }
 }

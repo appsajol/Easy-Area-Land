@@ -28,6 +28,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.LibraryAdd
+import androidx.compose.material.icons.rounded.OpenWith
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Straighten
@@ -38,8 +39,6 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -127,9 +126,7 @@ fun FloatingMeasurementHud(
         UnitRegistry.convertDistanceFromMeters(totalPerimeterMeters, activeSecondaryUnit)
     }
     val secondaryLabel = if (activeSecondaryUnit.isAreaSqFtOption) "SqFt" else "Perim"
-
-    var areaDropdownExpanded by remember { mutableStateOf(false) }
-    var secondaryDropdownExpanded by remember { mutableStateOf(false) }
+    val inWindowPicker = LocalInWindowPicker.current
 
     Surface(
         modifier = modifier.fillMaxWidth(),
@@ -148,12 +145,27 @@ fun FloatingMeasurementHud(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween,
             ) {
-                // Left: Area Value + Unit Dropdown
+                // Left: Area Value + Unit Picker
                 Box(modifier = Modifier.weight(1.15f)) {
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { areaDropdownExpanded = true }
+                            .clickable {
+                                inWindowPicker?.show(
+                                    title = "Select Area Unit",
+                                    subtitle = "Instant conversion across regional & SI units",
+                                    options = allAreaUnits.map { unit ->
+                                        PickerOption(
+                                            id = unit.id,
+                                            title = unit.name,
+                                            badge = unit.symbol,
+                                            subtitle = if (unit.isCustom) "Custom unit" else "",
+                                        )
+                                    },
+                                    selectedId = activeAreaUnit.id,
+                                    onSelect = onSelectAreaUnit,
+                                )
+                            }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("hud_area_unit_button"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -192,39 +204,6 @@ fun FloatingMeasurementHud(
                             }
                         }
                     }
-
-                    DropdownMenu(
-                        expanded = areaDropdownExpanded,
-                        onDismissRequest = { areaDropdownExpanded = false },
-                        containerColor = SurfaceWhite,
-                    ) {
-                        allAreaUnits.forEach { unit ->
-                            DropdownMenuItem(
-                                text = {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        modifier = Modifier.fillMaxWidth(),
-                                    ) {
-                                        Text(unit.name, style = MaterialTheme.typography.bodyMedium)
-                                        Spacer(Modifier.width(12.dp))
-                                        Text(
-                                            unit.symbol,
-                                            style = TabularReadoutStyle.copy(
-                                                fontSize = 12.sp,
-                                                color = IndigoPrimary,
-                                                fontWeight = FontWeight.SemiBold,
-                                            ),
-                                        )
-                                    }
-                                },
-                                onClick = {
-                                    onSelectAreaUnit(unit.id)
-                                    areaDropdownExpanded = false
-                                },
-                            )
-                        }
-                    }
                 }
 
                 Box(
@@ -234,7 +213,7 @@ fun FloatingMeasurementHud(
                         .background(SurfaceWhite.copy(alpha = 0.25f))
                 )
 
-                // Right: Perimeter / SqFt Value + Unit Dropdown
+                // Right: Perimeter / SqFt Value + Unit Picker
                 Box(
                     modifier = Modifier.weight(1f),
                     contentAlignment = Alignment.CenterEnd,
@@ -242,7 +221,22 @@ fun FloatingMeasurementHud(
                     Row(
                         modifier = Modifier
                             .clip(RoundedCornerShape(10.dp))
-                            .clickable { secondaryDropdownExpanded = true }
+                            .clickable {
+                                inWindowPicker?.show(
+                                    title = "Secondary Readout",
+                                    subtitle = "Display perimeter distance or exact SqFt equivalent",
+                                    options = UnitRegistry.HUD_SECONDARY_UNITS.map { unit ->
+                                        PickerOption(
+                                            id = unit.id,
+                                            title = if (unit.isAreaSqFtOption) "Area in ${unit.name}" else unit.name,
+                                            badge = unit.symbol,
+                                            subtitle = if (unit.isAreaSqFtOption) "Area equivalent" else "Boundary perimeter",
+                                        )
+                                    },
+                                    selectedId = activeSecondaryUnit.id,
+                                    onSelect = onSelectSecondaryUnit,
+                                )
+                            }
                             .padding(horizontal = 6.dp, vertical = 4.dp)
                             .testTag("hud_secondary_unit_button"),
                         verticalAlignment = Alignment.CenterVertically,
@@ -279,27 +273,6 @@ fun FloatingMeasurementHud(
                                     modifier = Modifier.size(16.dp),
                                 )
                             }
-                        }
-                    }
-
-                    DropdownMenu(
-                        expanded = secondaryDropdownExpanded,
-                        onDismissRequest = { secondaryDropdownExpanded = false },
-                        containerColor = SurfaceWhite,
-                    ) {
-                        UnitRegistry.HUD_SECONDARY_UNITS.forEach { unit ->
-                            DropdownMenuItem(
-                                text = {
-                                    Text(
-                                        text = if (unit.isAreaSqFtOption) "Area in ${unit.name} (${unit.symbol})" else "${unit.name} (${unit.symbol})",
-                                        style = MaterialTheme.typography.bodyMedium,
-                                    )
-                                },
-                                onClick = {
-                                    onSelectSecondaryUnit(unit.id)
-                                    secondaryDropdownExpanded = false
-                                },
-                            )
                         }
                     }
                 }
@@ -498,6 +471,7 @@ fun LayersSheet(
     onAddCurrentAsLayer: () -> Unit,
     onDismiss: () -> Unit,
     onEditLayer: ((PolygonLayer, String, String) -> Unit)? = null,
+    onEditLayerPins: ((String) -> Unit)? = null,
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val totalAreaSqM = savedLayers.sumOf { it.areaSqMeters } + activeAreaSqMeters
@@ -691,6 +665,22 @@ fun LayersSheet(
                                             Text(
                                                 text = "${UnitRegistry.formatCompact(UnitRegistry.convertAreaFromSqMeters(layer.areaSqMeters, areaUnit))} ${areaUnit.symbol} (${UnitRegistry.formatCompact(layer.areaSqMeters / UnitRegistry.SQ_METERS_PER_SQ_FOOT)} ft²)",
                                                 style = TabularReadoutStyle.copy(fontSize = 12.sp, color = SlateInk600),
+                                            )
+                                        }
+                                    }
+
+                                    if (onEditLayerPins != null && layer.points.isNotEmpty()) {
+                                        IconButton(
+                                            onClick = {
+                                                onEditLayerPins(layer.id)
+                                                onDismiss()
+                                            },
+                                            modifier = Modifier.testTag("adjust_layer_pins_${layer.id}"),
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.OpenWith,
+                                                contentDescription = "Adjust layer pins",
+                                                tint = IndigoPrimary,
                                             )
                                         }
                                     }

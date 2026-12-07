@@ -193,6 +193,15 @@ fun OcrScannerSheet(
             Spacer(Modifier.height(12.dp))
 
             if (cameraEnabled && hasCameraPermission) {
+                DisposableEffect(lifecycleOwner) {
+                    onDispose {
+                        runCatching {
+                            ProcessCameraProvider.getInstance(context).let { future ->
+                                if (future.isDone) future.get().unbindAll()
+                            }
+                        }
+                    }
+                }
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -202,7 +211,9 @@ fun OcrScannerSheet(
                 ) {
                     AndroidView(
                         factory = { ctx ->
-                            val previewView = PreviewView(ctx)
+                            val previewView = PreviewView(ctx).apply {
+                                implementationMode = PreviewView.ImplementationMode.COMPATIBLE
+                            }
                             val providerFuture = ProcessCameraProvider.getInstance(ctx)
                             providerFuture.addListener({
                                 val provider = runCatching { providerFuture.get() }.getOrNull() ?: return@addListener

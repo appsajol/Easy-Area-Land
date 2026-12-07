@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.graphics.Bitmap
+import android.graphics.Paint as AndroidPaint
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -9,6 +10,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
@@ -35,6 +38,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
 import androidx.compose.material.icons.rounded.CenterFocusStrong
 import androidx.compose.material.icons.rounded.Close
@@ -83,7 +87,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
@@ -104,6 +110,7 @@ import com.example.data.local.MapImageStorage
 import com.example.domain.AreaUnit
 import com.example.domain.GeoMath
 import com.example.domain.GeoOverlayMath
+import com.example.domain.PinAdjustMath
 import com.example.domain.PlanarMath
 import com.example.domain.PlanarPoint
 import com.example.domain.SplitPlanarPart
@@ -133,9 +140,12 @@ import com.example.ui.theme.SlateInk600
 import com.example.ui.theme.SlateInk900
 import com.example.ui.theme.SurfaceWhite
 import com.example.ui.theme.TabularReadoutStyle
+import kotlin.math.asin
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 private const val MIN_IMAGE_ZOOM = 0.25f
 private const val MAX_IMAGE_ZOOM = 250f
@@ -184,6 +194,11 @@ fun ImageWorkspaceScreen(
     onApplySplitParts: (List<SplitPlanarPart>) -> Unit,
     onCanvasTap: (PlanarPoint) -> Unit,
     onMovePoint: (Int, PlanarPoint) -> Unit,
+    onInsertPoint: (Int, PlanarPoint) -> Unit,
+    onRemovePoint: (Int) -> Unit,
+    onMoveCalibrationPoint: (Int, PlanarPoint) -> Unit,
+    onMoveGeoRefPoint: (Int, PlanarPoint) -> Unit,
+    onEditLayerPins: (String) -> Unit,
     onConfirmCalibration: (Double) -> Unit,
     onDismissCalibration: () -> Unit,
     onUndo: () -> Unit,
@@ -277,6 +292,21 @@ fun ImageWorkspaceScreen(
 
     var scale by remember(activeMap.id) { mutableFloatStateOf(1f) }
     var panOffset by remember(activeMap.id) { mutableStateOf(Offset.Zero) }
+    var selectedPinIndex by remember(activeMap.id) { mutableStateOf<Int?>(null) }
+    var draggingPinIndex by remember(activeMap.id) { mutableStateOf<Int?>(null) }
+    var draggingCalIndex by remember(activeMap.id) { mutableStateOf<Int?>(null) }
+    var draggingGeoRefIndex by remember(activeMap.id) { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(state.activePoints.size, state.isCalibrating, state.isGeoRefMode) {
+        if (state.isCalibrating || state.isGeoRefMode) {
+            selectedPinIndex = null
+        } else {
+            val sel = selectedPinIndex
+            if (sel != null && sel !in state.activePoints.indices) {
+                selectedPinIndex = state.activePoints.indices.lastOrNull()
+            }
+        }
+    }
 
     val customUnits = remember(allAreaUnits) { allAreaUnits.filter { it.isCustom } }
     val activeAreaUnit = remember(state.selectedAreaUnitId, customUnits) {
@@ -311,6 +341,13 @@ fun ImageWorkspaceScreen(
             val latestScale by rememberUpdatedState(scale)
             val latestCanTap by rememberUpdatedState(state.isMarkEnabled || state.isCalibrating || state.isGeoRefMode)
             val latestOnCanvasTap by rememberUpdatedState(onCanvasTap)
+            val latestActivePoints by rememberUpdatedState(state.activePoints)
+            val latestOnMovePoint by rememberUpdatedState(onMovePoint)
+            val latestOnInsertPoint by rememberUpdatedState(onInsertPoint)
+            val latestCalPoints by rememberUpdatedState(state.calibrationPoints)
+            val latestOnMoveCalPoint by rememberUpdatedState(onMoveCalibrationPoint)
+            val latestGeoRefPoints by rememberUpdatedState(state.geoRefControlPoints)
+            val latestOnMoveGeoRefPoint by rememberUpdatedState(onMoveGeoRefPoint)
 
             fun imageToScreen(pt: PlanarPoint): Offset {
                 val effectiveScale = baseScale * scale
@@ -494,11 +531,12 @@ fun ImageWorkspaceScreen(
                     else -> emptyList()
                 }
                 if (activeDistances.isNotEmpty()) {
+                    val labelLiftPx = with(density) { 20.dp.toPx() }
                     activeDistances.forEachIndexed { idx, ft ->
                         val p1 = imageToScreen(state.activePoints[idx])
                         val p2 = imageToScreen(state.activePoints[(idx + 1) % state.activePoints.size])
                         EdgeDistanceBadge(
-                            midpoint = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f),
+                            midpoint = Offset((p1.x + p2.x) / 2f, (p1.y + p2.y) / 2f - labelLiftPx),
                             text = "${UnitRegistry.formatValue(ft, 1)} ft",
                             textColor = labelColor.color,
                         )
@@ -541,41 +579,524 @@ fun ImageWorkspaceScreen(
                     }
                 }
 
-                // Draggable Vertex Pins for Active Polygon
+                // Edge Midpoint '+' Handles (tap or drag to insert a new corner)
+                if (state.activePoints.size >= 2 && !state.isCalibrating && !state.isGeoRefMode) {
+                    val minEdgePx = with(density) { 46.dp.toPx() }
+                    val halfBoxPx = with(density) { 24.dp.toPx() }
+                    val edgeCount = if (state.activePoints.size >= 3) state.activePoints.size else state.activePoints.size - 1
+                    for (edgeIdx in 0 until edgeCount) {
+                        val p1 = state.activePoints[edgeIdx]
+                        val p2 = state.activePoints[(edgeIdx + 1) % state.activePoints.size]
+                        val s1 = imageToScreen(p1)
+                        val s2 = imageToScreen(p2)
+                        if (hypot(s2.x - s1.x, s2.y - s1.y) >= minEdgePx) {
+                            val midScreen = Offset((s1.x + s2.x) / 2f, (s1.y + s2.y) / 2f)
+                            Box(
+                                modifier = Modifier
+                                    .offset {
+                                        IntOffset(
+                                            (midScreen.x - halfBoxPx).roundToInt(),
+                                            (midScreen.y - halfBoxPx).roundToInt(),
+                                        )
+                                    }
+                                    .size(48.dp)
+                                    .pointerInput(edgeIdx, activeMap.id) {
+                                        detectTapGestures(
+                                            onTap = {
+                                                val pts = latestActivePoints
+                                                if (edgeIdx in pts.indices && pts.size >= 2) {
+                                                    val next = (edgeIdx + 1) % pts.size
+                                                    val mid = PinAdjustMath.planarMidpoint(pts[edgeIdx], pts[next])
+                                                    val insertIdx = edgeIdx + 1
+                                                    latestOnInsertPoint(insertIdx, mid)
+                                                    selectedPinIndex = insertIdx
+                                                }
+                                            }
+                                        )
+                                    }
+                                    .pointerInput(edgeIdx, activeMap.id) {
+                                        var insertedIdx = -1
+                                        detectDragGestures(
+                                            onDragStart = {
+                                                val pts = latestActivePoints
+                                                if (edgeIdx in pts.indices && pts.size >= 2) {
+                                                    val next = (edgeIdx + 1) % pts.size
+                                                    val mid = PinAdjustMath.planarMidpoint(pts[edgeIdx], pts[next])
+                                                    insertedIdx = edgeIdx + 1
+                                                    latestOnInsertPoint(insertedIdx, mid)
+                                                    selectedPinIndex = insertedIdx
+                                                    draggingPinIndex = insertedIdx
+                                                }
+                                            },
+                                            onDragEnd = {
+                                                insertedIdx = -1
+                                                draggingPinIndex = null
+                                            },
+                                            onDragCancel = {
+                                                insertedIdx = -1
+                                                draggingPinIndex = null
+                                            },
+                                        ) { change, dragAmount ->
+                                            change.consume()
+                                            val idxToMove = insertedIdx
+                                            if (idxToMove < 0) return@detectDragGestures
+                                            val effScale = (latestBaseScale * latestScale).coerceAtLeast(0.0001f)
+                                            val (w, h) = latestImgSize
+                                            val current = latestActivePoints.getOrNull(idxToMove) ?: return@detectDragGestures
+                                            val updated = PinAdjustMath.nudgePlanarPoint(
+                                                point = current,
+                                                dx = (dragAmount.x / effScale).toDouble(),
+                                                dy = (dragAmount.y / effScale).toDouble(),
+                                                maxWidth = w.toDouble(),
+                                                maxHeight = h.toDouble(),
+                                            )
+                                            latestOnMovePoint(idxToMove, updated)
+                                        }
+                                    }
+                                    .testTag("image_midpoint_$edgeIdx"),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(20.dp)
+                                        .clip(CircleShape)
+                                        .background(SurfaceWhite.copy(alpha = 0.92f))
+                                        .border(1.5.dp, IndigoPrimary, CircleShape),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Add,
+                                        contentDescription = "Insert corner pin on edge ${edgeIdx + 1}",
+                                        tint = IndigoPrimary,
+                                        modifier = Modifier.size(13.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Draggable Vertex Pins for Active Polygon (48dp target + stale-free state)
+                val pinHalfBoxPx = with(density) { 24.dp.toPx() }
                 state.activePoints.forEachIndexed { index, pt ->
                     val screenPt = imageToScreen(pt)
+                        val isSelected = selectedPinIndex == index
+                    val isDragging = draggingPinIndex == index
                     Box(
                         modifier = Modifier
                             .offset {
                                 IntOffset(
-                                    (screenPt.x - with(density) { 18.dp.toPx() }).roundToInt(),
-                                    (screenPt.y - with(density) { 18.dp.toPx() }).roundToInt(),
+                                    (screenPt.x - pinHalfBoxPx).roundToInt(),
+                                    (screenPt.y - pinHalfBoxPx).roundToInt(),
                                 )
                             }
-                            .size(36.dp)
+                            .size(48.dp)
                             .pointerInput(index, activeMap.id) {
-                                detectDragGestures { change, dragAmount ->
+                                detectTapGestures(
+                                    onTap = {
+                                        selectedPinIndex = if (selectedPinIndex == index) null else index
+                                    }
+                                )
+                            }
+                            .pointerInput(index, activeMap.id) {
+                                detectDragGestures(
+                                    onDragStart = {
+                                        selectedPinIndex = index
+                                        draggingPinIndex = index
+                                    },
+                                    onDragEnd = { draggingPinIndex = null },
+                                    onDragCancel = { draggingPinIndex = null },
+                                ) { change, dragAmount ->
                                     change.consume()
                                     val effScale = (latestBaseScale * latestScale).coerceAtLeast(0.0001f)
                                     val (w, h) = latestImgSize
-                                    val current = state.activePoints.getOrNull(index) ?: return@detectDragGestures
-                                    val updated = PlanarPoint(
-                                        x = (current.x + dragAmount.x / effScale).coerceIn(0.0, w.toDouble()),
-                                        y = (current.y + dragAmount.y / effScale).coerceIn(0.0, h.toDouble()),
+                                    val current = latestActivePoints.getOrNull(index) ?: return@detectDragGestures
+                                    val updated = PinAdjustMath.nudgePlanarPoint(
+                                        point = current,
+                                        dx = (dragAmount.x / effScale).toDouble(),
+                                        dy = (dragAmount.y / effScale).toDouble(),
+                                        maxWidth = w.toDouble(),
+                                        maxHeight = h.toDouble(),
                                     )
-                                    onMovePoint(index, updated)
+                                    latestOnMovePoint(index, updated)
                                 }
-                            },
+                            }
+                            .testTag("image_pin_$index"),
                         contentAlignment = Alignment.Center,
                     ) {
+                        if (isSelected) {
+                            // Selected corner renders a crisp Emerald green vertex dot right at the corner
+                            Box(
+                                modifier = Modifier
+                                    .size(14.dp)
+                                    .clip(CircleShape)
+                                    .background(SurfaceWhite)
+                                    .padding(2.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFF16A34A)),
+                            )
+                        } else {
+                            Box(
+                                modifier = Modifier
+                                    .size(21.dp)
+                                    .clip(CircleShape)
+                                    .background(SurfaceWhite)
+                                    .padding(2.5.dp)
+                                    .clip(CircleShape)
+                                    .background(IndigoPrimary),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Text(
+                                    text = (index + 1).toString(),
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 8.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = SurfaceWhite,
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Selected Pin Teardrop Drag Handle (below vertex) + Quick Red 'X' Delete Button
+                val selIdxForHandle = selectedPinIndex
+                if (selIdxForHandle != null &&
+                    selIdxForHandle in state.activePoints.indices &&
+                    !state.isCalibrating &&
+                    !state.isGeoRefMode
+                ) {
+                    val selScreenPt = imageToScreen(state.activePoints[selIdxForHandle])
+                    val handleWidthPx = with(density) { 48.dp.toPx() }
+                    val tipYInBoxPx = with(density) { 2.dp.toPx() }
+
+                    // Two-tone Teardrop Drag Handle pointing UP to the green vertex dot
+                    Box(
+                        modifier = Modifier
+                            .offset {
+                                IntOffset(
+                                    (selScreenPt.x - handleWidthPx / 2f).roundToInt(),
+                                    (selScreenPt.y - tipYInBoxPx).roundToInt(),
+                                )
+                            }
+                            .size(width = 48.dp, height = 52.dp)
+                            .pointerInput(selIdxForHandle, activeMap.id) {
+                                detectDragGestures(
+                                    onDragStart = { draggingPinIndex = selIdxForHandle },
+                                    onDragEnd = { draggingPinIndex = null },
+                                    onDragCancel = { draggingPinIndex = null },
+                                ) { change, dragAmount ->
+                                    change.consume()
+                                    val effScale = (latestBaseScale * latestScale).coerceAtLeast(0.0001f)
+                                    val (w, h) = latestImgSize
+                                    val current = latestActivePoints.getOrNull(selIdxForHandle) ?: return@detectDragGestures
+                                    val updated = PinAdjustMath.nudgePlanarPoint(
+                                        point = current,
+                                        dx = (dragAmount.x / effScale).toDouble(),
+                                        dy = (dragAmount.y / effScale).toDouble(),
+                                        maxWidth = w.toDouble(),
+                                        maxHeight = h.toDouble(),
+                                    )
+                                    latestOnMovePoint(selIdxForHandle, updated)
+                                }
+                            }
+                            .testTag("image_pin_teardrop_handle"),
+                    ) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            val tipX = size.width / 2f
+                            val tipY = tipYInBoxPx
+                            val cy = tipY + 26.dp.toPx()
+                            val r = 15.dp.toPx()
+                            val sinA = (r / (26.dp.toPx())).coerceIn(-0.99f, 0.99f)
+                            val cosA = sqrt((1f - sinA * sinA).coerceAtLeast(0f))
+                            val alphaDeg = Math.toDegrees(asin(sinA.toDouble())).toFloat()
+                            val rightTanX = tipX + r * cosA
+                            val tanY = cy - r * sinA
+
+                            val teardropPath = Path().apply {
+                                moveTo(tipX, tipY)
+                                lineTo(rightTanX, tanY)
+                                arcTo(
+                                    rect = androidx.compose.ui.geometry.Rect(
+                                        left = tipX - r,
+                                        top = cy - r,
+                                        right = tipX + r,
+                                        bottom = cy + r,
+                                    ),
+                                    startAngleDegrees = -alphaDeg,
+                                    sweepAngleDegrees = 180f + 2f * alphaDeg,
+                                    forceMoveTo = false,
+                                )
+                                close()
+                            }
+
+                            clipPath(teardropPath) {
+                                drawRect(
+                                    color = Color(0xFF94A3B8),
+                                    topLeft = Offset(tipX - r - 4f, tipY - 2f),
+                                    size = androidx.compose.ui.geometry.Size(r + 4f, cy - tipY + r + 6f),
+                                )
+                                drawRect(
+                                    color = Color(0xFF262A30),
+                                    topLeft = Offset(tipX, tipY - 2f),
+                                    size = androidx.compose.ui.geometry.Size(r + 4f, cy - tipY + r + 6f),
+                                )
+                            }
+                            drawPath(
+                                path = teardropPath,
+                                color = Color(0xFF1E293B),
+                                style = Stroke(width = 1.2.dp.toPx()),
+                            )
+                            drawCircle(
+                                color = SurfaceWhite,
+                                radius = 5.5.dp.toPx(),
+                                center = Offset(tipX, cy),
+                            )
+                        }
+                    }
+
+                    // Quick Red 'X' Delete Button next to the teardrop handle (hidden mid-drag)
+                    if (draggingPinIndex != selIdxForHandle) {
+                        val delOffsetXPx = with(density) { 33.dp.toPx() }
+                        val delOffsetYPx = with(density) { 24.dp.toPx() }
+                        val delHalfBoxPx = with(density) { 24.dp.toPx() }
+                        val delScreenX = if (selScreenPt.x + delOffsetXPx + with(density) { 20.dp.toPx() } > containerW) {
+                            selScreenPt.x - delOffsetXPx
+                        } else {
+                            selScreenPt.x + delOffsetXPx
+                        }
+                        val delScreenY = selScreenPt.y + delOffsetYPx
+
                         Box(
                             modifier = Modifier
-                                .size(18.dp)
-                                .clip(CircleShape)
-                                .background(SurfaceWhite)
-                                .padding(3.dp)
-                                .clip(CircleShape)
-                                .background(IndigoPrimary)
+                                .offset {
+                                    IntOffset(
+                                        (delScreenX - delHalfBoxPx).roundToInt(),
+                                        (delScreenY - delHalfBoxPx).roundToInt(),
+                                    )
+                                }
+                                .size(48.dp)
+                                .clickable {
+                                    onRemovePoint(selIdxForHandle)
+                                    selectedPinIndex = null
+                                }
+                                .testTag("image_pin_quick_delete"),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(26.dp)
+                                    .clip(CircleShape)
+                                    .background(Color(0xFFEF4444))
+                                    .border(1.5.dp, SurfaceWhite, CircleShape),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Close,
+                                    contentDescription = "Delete selected pin",
+                                    tint = SurfaceWhite,
+                                    modifier = Modifier.size(16.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // Draggable Calibration Pins (when calibrating)
+                if (state.isCalibrating) {
+                    state.calibrationPoints.forEachIndexed { index, pt ->
+                        val screenPt = imageToScreen(pt)
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (screenPt.x - pinHalfBoxPx).roundToInt(),
+                                        (screenPt.y - pinHalfBoxPx).roundToInt(),
+                                    )
+                                }
+                                .size(48.dp)
+                                .pointerInput(index, activeMap.id) {
+                                    detectDragGestures(
+                                        onDragStart = { draggingCalIndex = index },
+                                        onDragEnd = { draggingCalIndex = null },
+                                        onDragCancel = { draggingCalIndex = null },
+                                    ) { change, dragAmount ->
+                                        change.consume()
+                                        val effScale = (latestBaseScale * latestScale).coerceAtLeast(0.0001f)
+                                        val (w, h) = latestImgSize
+                                        val current = latestCalPoints.getOrNull(index) ?: return@detectDragGestures
+                                        val updated = PinAdjustMath.nudgePlanarPoint(
+                                            point = current,
+                                            dx = (dragAmount.x / effScale).toDouble(),
+                                            dy = (dragAmount.y / effScale).toDouble(),
+                                            maxWidth = w.toDouble(),
+                                            maxHeight = h.toDouble(),
+                                        )
+                                        latestOnMoveCalPoint(index, updated)
+                                    }
+                                },
+                        )
+                    }
+                }
+
+                // Draggable 4-Pt GeoRef Control Pins (when GeoRef mode active)
+                if (state.isGeoRefMode) {
+                    state.geoRefControlPoints.forEachIndexed { index, cp ->
+                        val screenPt = imageToScreen(PlanarPoint(cp.pixelX, cp.pixelY))
+                        Box(
+                            modifier = Modifier
+                                .offset {
+                                    IntOffset(
+                                        (screenPt.x - pinHalfBoxPx).roundToInt(),
+                                        (screenPt.y - pinHalfBoxPx).roundToInt(),
+                                    )
+                                }
+                                .size(48.dp)
+                                .pointerInput(index, activeMap.id) {
+                                    detectDragGestures(
+                                        onDragStart = { draggingGeoRefIndex = index },
+                                        onDragEnd = { draggingGeoRefIndex = null },
+                                        onDragCancel = { draggingGeoRefIndex = null },
+                                    ) { change, dragAmount ->
+                                        change.consume()
+                                        val effScale = (latestBaseScale * latestScale).coerceAtLeast(0.0001f)
+                                        val (w, h) = latestImgSize
+                                        val current = latestGeoRefPoints.getOrNull(index) ?: return@detectDragGestures
+                                        val updated = PinAdjustMath.nudgePlanarPoint(
+                                            point = PlanarPoint(current.pixelX, current.pixelY),
+                                            dx = (dragAmount.x / effScale).toDouble(),
+                                            dy = (dragAmount.y / effScale).toDouble(),
+                                            maxWidth = w.toDouble(),
+                                            maxHeight = h.toDouble(),
+                                        )
+                                        latestOnMoveGeoRefPoint(index, updated)
+                                    }
+                                },
+                        )
+                    }
+                }
+
+                // 2.6x Circular Magnifier Loupe with Precision Red Crosshair while actively dragging any pin
+                val loupeTargetPoint: PlanarPoint? = when {
+                    draggingPinIndex != null -> state.activePoints.getOrNull(draggingPinIndex!!)
+                    draggingCalIndex != null -> state.calibrationPoints.getOrNull(draggingCalIndex!!)
+                    draggingGeoRefIndex != null -> state.geoRefControlPoints.getOrNull(draggingGeoRefIndex!!)?.let {
+                        PlanarPoint(it.pixelX, it.pixelY)
+                    }
+                    else -> null
+                }
+                if (loupeTargetPoint != null) {
+                    val bitmapPaint = remember {
+                        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG)
+                    }
+                    val boundaryPaint = remember(density) {
+                        AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
+                            style = AndroidPaint.Style.STROKE
+                            color = android.graphics.Color.parseColor("#2563EB")
+                            strokeCap = AndroidPaint.Cap.ROUND
+                            strokeJoin = AndroidPaint.Join.ROUND
+                        }
+                    }
+                    val targetScreen = imageToScreen(loupeTargetPoint)
+                    val effScale = (baseScale * scale).coerceAtLeast(0.0001f)
+                    val loupeScale = effScale * 2.6f
+
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val loupeR = 64.dp.toPx()
+                        val margin = 12.dp.toPx()
+                        val loupeCx = targetScreen.x.coerceIn(
+                            loupeR + margin,
+                            (size.width - loupeR - margin).coerceAtLeast(loupeR + margin),
+                        )
+                        val preferredTopY = targetScreen.y - loupeR - 42.dp.toPx()
+                        val minTopAllowed = 138.dp.toPx()
+                        val loupeCy = if (preferredTopY - loupeR >= minTopAllowed || preferredTopY - loupeR >= margin) {
+                            preferredTopY.coerceAtLeast(loupeR + margin)
+                        } else {
+                            (targetScreen.y + loupeR + 56.dp.toPx()).coerceAtMost(size.height - loupeR - margin)
+                        }
+
+                        // Soft drop shadow
+                        drawCircle(
+                            color = Color(0x330F172A),
+                            radius = loupeR + 2.dp.toPx(),
+                            center = Offset(loupeCx, loupeCy + 3.dp.toPx()),
+                        )
+
+                        val circlePath = Path().apply {
+                            addOval(
+                                androidx.compose.ui.geometry.Rect(
+                                    left = loupeCx - loupeR,
+                                    top = loupeCy - loupeR,
+                                    right = loupeCx + loupeR,
+                                    bottom = loupeCy + loupeR,
+                                )
+                            )
+                        }
+
+                        clipPath(circlePath) {
+                            drawRect(color = Color(0xFFF1F5F9))
+
+                            val native = drawContext.canvas.nativeCanvas
+                            native.save()
+                            native.translate(loupeCx, loupeCy)
+                            native.scale(loupeScale, loupeScale)
+                            native.translate(-loupeTargetPoint.x.toFloat(), -loupeTargetPoint.y.toFloat())
+                            native.drawBitmap(bmp, 0f, 0f, bitmapPaint)
+
+                            // Draw live polygon / calibration lines scaled cleanly inside the loupe
+                            boundaryPaint.strokeWidth = 2.5.dp.toPx() / loupeScale
+                            val linePts = when {
+                                state.isCalibrating -> state.calibrationPoints
+                                else -> state.activePoints
+                            }
+                            if (linePts.size >= 2) {
+                                val edgeCount = if (!state.isCalibrating && linePts.size >= 3) linePts.size else linePts.size - 1
+                                for (i in 0 until edgeCount) {
+                                    val a = linePts[i]
+                                    val b = linePts[(i + 1) % linePts.size]
+                                    native.drawLine(
+                                        a.x.toFloat(),
+                                        a.y.toFloat(),
+                                        b.x.toFloat(),
+                                        b.y.toFloat(),
+                                        boundaryPaint,
+                                    )
+                                }
+                            }
+                            native.restore()
+
+                            // Red precision crosshair with dark outline and center gap
+                            val gap = 6.dp.toPx()
+                            val reach = loupeR - 8.dp.toPx()
+                            val darkW = 3.2.dp.toPx()
+                            val redW = 1.6.dp.toPx()
+                            val darkCol = Color(0xFF1E293B)
+                            val redCol = Color(0xFFEF4444)
+
+                            drawLine(darkCol, Offset(loupeCx - reach, loupeCy), Offset(loupeCx - gap, loupeCy), darkW, StrokeCap.Round)
+                            drawLine(darkCol, Offset(loupeCx + gap, loupeCy), Offset(loupeCx + reach, loupeCy), darkW, StrokeCap.Round)
+                            drawLine(darkCol, Offset(loupeCx, loupeCy - reach), Offset(loupeCx, loupeCy - gap), darkW, StrokeCap.Round)
+                            drawLine(darkCol, Offset(loupeCx, loupeCy + gap), Offset(loupeCx, loupeCy + reach), darkW, StrokeCap.Round)
+
+                            drawLine(redCol, Offset(loupeCx - reach, loupeCy), Offset(loupeCx - gap, loupeCy), redW, StrokeCap.Round)
+                            drawLine(redCol, Offset(loupeCx + gap, loupeCy), Offset(loupeCx + reach, loupeCy), redW, StrokeCap.Round)
+                            drawLine(redCol, Offset(loupeCx, loupeCy - reach), Offset(loupeCx, loupeCy - gap), redW, StrokeCap.Round)
+                            drawLine(redCol, Offset(loupeCx, loupeCy + gap), Offset(loupeCx, loupeCy + reach), redW, StrokeCap.Round)
+                            drawCircle(redCol, radius = 1.8.dp.toPx(), center = Offset(loupeCx, loupeCy))
+                        }
+
+                        drawCircle(
+                            color = SurfaceWhite,
+                            radius = loupeR,
+                            center = Offset(loupeCx, loupeCy),
+                            style = Stroke(width = 3.2.dp.toPx()),
+                        )
+                        drawCircle(
+                            color = Color(0xFF94A3B8),
+                            radius = loupeR + 1.5.dp.toPx(),
+                            center = Offset(loupeCx, loupeCy),
+                            style = Stroke(width = 1.dp.toPx()),
                         )
                     }
                 }
@@ -850,31 +1371,31 @@ fun ImageWorkspaceScreen(
         Row(
             modifier = Modifier
                 .align(Alignment.BottomStart)
-                .padding(start = 12.dp, bottom = 14.dp, end = 120.dp)
+                .padding(start = 12.dp, bottom = 14.dp, end = 88.dp)
                 .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            ImageProActionChip(
-                icon = Icons.Rounded.PinDrop,
-                label = "4-Pt GeoRef",
-                active = state.isGeoRefMode || state.geoHomography != null,
-                testTag = "image_georef_chip",
-                onClick = { showGeoRefSheet = true },
-            )
-            ImageProActionChip(
-                icon = Icons.Rounded.ContentCut,
-                label = "Split",
-                active = showSplitSheet,
-                testTag = "image_split_chip",
-                onClick = { showSplitSheet = true },
-            )
-            ImageProActionChip(
-                icon = Icons.Rounded.PictureAsPdf,
-                label = "PDF/CAD",
-                active = showExportSheet,
-                testTag = "image_export_chip",
-                onClick = { showExportSheet = true },
-            )
+                ImageProActionChip(
+                    icon = Icons.Rounded.PinDrop,
+                    label = "4-Pt GeoRef",
+                    active = state.isGeoRefMode || state.geoHomography != null,
+                    testTag = "image_georef_chip",
+                    onClick = { showGeoRefSheet = true },
+                )
+                ImageProActionChip(
+                    icon = Icons.Rounded.ContentCut,
+                    label = "Split",
+                    active = showSplitSheet,
+                    testTag = "image_split_chip",
+                    onClick = { showSplitSheet = true },
+                )
+                ImageProActionChip(
+                    icon = Icons.Rounded.PictureAsPdf,
+                    label = "PDF/CAD",
+                    active = showExportSheet,
+                    testTag = "image_export_chip",
+                    onClick = { showExportSheet = true },
+                )
             ImageProActionChip(
                 icon = Icons.Rounded.DocumentScanner,
                 label = "OCR",
@@ -964,6 +1485,10 @@ fun ImageWorkspaceScreen(
             onAddCurrentAsLayer = onAddLayer,
             onDismiss = { showLayersSheet = false },
             onEditLayer = onEditLayer,
+            onEditLayerPins = { layerId ->
+                selectedPinIndex = null
+                onEditLayerPins(layerId)
+            },
         )
     }
 
